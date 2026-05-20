@@ -5,3 +5,10 @@ pydantic-settings>=2.4.0
 python-multipart>=0.0.9
 pytest>=8.0.0
 httpx>=0.27.0
+opencv-python-headless
+fastapi
+uvicorn
+python-multipart
+pandas
+numpy
+requests
