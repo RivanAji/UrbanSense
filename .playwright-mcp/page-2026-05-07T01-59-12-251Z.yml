@@ -1,0 +1,116 @@
+- main [ref=e3]:
+  - generic [ref=e7]: UrbanSense 1.0
+  - generic [ref=e8]:
+    - complementary "UrbanSense tools" [ref=e9]:
+      - navigation "Primary tools" [ref=e10]:
+        - button "Radius" [ref=e11] [cursor=pointer]:
+          - img [ref=e12]
+        - button "Layers" [ref=e16] [cursor=pointer]:
+          - img [ref=e17]
+        - button "Report" [ref=e21] [cursor=pointer]:
+          - img [ref=e22]
+        - button "Download" [active] [pressed] [ref=e24] [cursor=pointer]:
+          - img [ref=e25]
+      - region "Download" [ref=e175]:
+        - heading "Download" [level=1] [ref=e176]
+        - button "CSV Results" [disabled]:
+          - generic: CSV Results
+          - img
+        - paragraph [ref=e177]: Run an analysis or download OSM data first.
+        - paragraph [ref=e178]: Exports include derived results only. Raw imagery stays temporary.
+    - generic "Interactive urban sensing map" [ref=e41]:
+      - region "Map" [ref=e42]
+      - generic:
+        - group [ref=e43]:
+          - generic "Toggle attribution" [ref=e44] [cursor=pointer]
+          - generic [ref=e45]:
+            - text: UrbanSense |
+            - link "© MapTiler" [ref=e46] [cursor=pointer]:
+              - /url: https://www.maptiler.com/copyright/
+            - link "© OpenStreetMap contributors" [ref=e47] [cursor=pointer]:
+              - /url: https://www.openstreetmap.org/copyright
+        - generic [ref=e48]:
+          - button "Zoom in" [ref=e49] [cursor=pointer]
+          - button "Zoom out" [ref=e51] [cursor=pointer]
+    - complementary "Analysis panel" [ref=e53]:
+      - button "Hide analysis panel" [ref=e55] [cursor=pointer]:
+        - img [ref=e56]
+        - generic [ref=e58]: Analysis
+      - generic [ref=e59]:
+        - generic [ref=e60]:
+          - heading "Import Data" [level=2] [ref=e62]
+          - generic [ref=e63]:
+            - button "OpenStreetMap" [ref=e64] [cursor=pointer]:
+              - img [ref=e65]
+              - generic [ref=e67]: OpenStreetMap
+            - button "Google Maps" [ref=e68] [cursor=pointer]:
+              - img [ref=e69]
+              - generic [ref=e72]: Google Maps
+            - button "Mapillary" [ref=e73] [cursor=pointer]:
+              - img [ref=e74]
+              - generic [ref=e77]: Mapillary
+            - button "Karta View" [ref=e78] [cursor=pointer]:
+              - img [ref=e79]
+              - generic [ref=e82]: Karta View
+            - button "Global Streetscapes" [ref=e83] [cursor=pointer]:
+              - img [ref=e84]
+              - generic [ref=e86]: Global Streetscapes
+        - generic [ref=e87]:
+          - heading "Generate" [level=2] [ref=e89]
+          - generic [ref=e90]:
+            - button "Point Along Line" [ref=e91] [cursor=pointer]:
+              - img [ref=e92]
+              - generic [ref=e95]: Point Along Line
+            - button "Heatmap" [ref=e96] [cursor=pointer]:
+              - img [ref=e97]
+              - generic [ref=e99]: Heatmap
+            - button "Isochrone" [ref=e100] [cursor=pointer]:
+              - img [ref=e101]
+              - generic [ref=e105]: Isochrone
+        - generic [ref=e106]:
+          - generic [ref=e107]:
+            - heading "Segmentation" [level=2] [ref=e108]
+            - button "Open Segmentation" [ref=e109] [cursor=pointer]:
+              - img [ref=e110]
+          - generic [ref=e112]:
+            - button "Green View Index" [ref=e113] [cursor=pointer]:
+              - img [ref=e114]
+              - generic [ref=e117]: Green View Index
+            - button "Building View Index" [ref=e118] [cursor=pointer]:
+              - img [ref=e119]
+              - generic [ref=e123]: Building View Index
+            - button "Sky View Index" [ref=e124] [cursor=pointer]:
+              - img [ref=e125]
+              - generic [ref=e127]: Sky View Index
+            - button "Road View Index" [ref=e128] [cursor=pointer]:
+              - img [ref=e129]
+              - generic [ref=e132]: Road View Index
+        - generic [ref=e133]:
+          - generic [ref=e134]:
+            - heading "Perception" [level=2] [ref=e135]
+            - button "Open Perception" [ref=e136] [cursor=pointer]:
+              - img [ref=e137]
+          - generic [ref=e139]:
+            - button "Safety" [ref=e140] [cursor=pointer]:
+              - img [ref=e141]
+              - generic [ref=e143]: Safety
+            - button "Wealthy" [ref=e144] [cursor=pointer]:
+              - img [ref=e145]
+              - generic [ref=e148]: Wealthy
+            - button "Lively" [ref=e149] [cursor=pointer]:
+              - img [ref=e150]
+              - generic [ref=e153]: Lively
+            - button "Beautiful" [ref=e154] [cursor=pointer]:
+              - img [ref=e155]
+              - generic [ref=e157]: Beautiful
+            - button "Boring" [ref=e158] [cursor=pointer]:
+              - img [ref=e159]
+              - generic [ref=e161]: Boring
+            - button "Depressing" [ref=e162] [cursor=pointer]:
+              - img [ref=e163]
+              - generic [ref=e166]: Depressing
+        - generic [ref=e167]:
+          - heading "Figure Ground" [level=2] [ref=e169]
+          - button "Solid Void" [ref=e171] [cursor=pointer]:
+            - img [ref=e172]
+            - generic [ref=e174]: Solid Void

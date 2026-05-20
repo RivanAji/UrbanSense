@@ -1,0 +1,22 @@
+.metric-card {
+  min-width: 0;
+}
+
+.metric-card__value {
+  display: block;
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: clamp(1.35rem, 2.8vw, 1rem);
+  line-height: 1.05;
+}
+
+.metric-card__label {
+  display: block;
+  margin-top: 0.45rem;
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0;
+}

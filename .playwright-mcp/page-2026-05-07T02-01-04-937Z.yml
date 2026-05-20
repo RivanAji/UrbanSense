@@ -1,0 +1,61 @@
+- main [ref=e3]:
+  - generic [ref=e7]: UrbanSense 1.0
+  - generic [ref=e8]:
+    - complementary "UrbanSense tools" [ref=e9]:
+      - navigation "Primary tools" [ref=e10]:
+        - button "Radius" [ref=e11] [cursor=pointer]:
+          - img [ref=e12]
+        - button "Layers" [ref=e16] [cursor=pointer]:
+          - img [ref=e17]
+        - button "Report" [ref=e21] [cursor=pointer]:
+          - img [ref=e22]
+        - button "Download" [pressed] [ref=e24] [cursor=pointer]:
+          - img [ref=e25]
+      - region "Download" [ref=e175]:
+        - heading "Download" [level=1] [ref=e176]
+        - button "CSV Results" [disabled]:
+          - generic: CSV Results
+          - img
+        - paragraph [ref=e177]: Run an analysis or download OSM data first.
+        - paragraph [ref=e178]: Exports include derived results only. Raw imagery stays temporary.
+    - generic "Interactive urban sensing map" [ref=e41]:
+      - region "Map" [ref=e42]
+      - generic:
+        - group [ref=e43]:
+          - generic "Toggle attribution" [ref=e44] [cursor=pointer]
+          - generic [ref=e45]:
+            - text: UrbanSense |
+            - link "© MapTiler" [ref=e46] [cursor=pointer]:
+              - /url: https://www.maptiler.com/copyright/
+            - link "© OpenStreetMap contributors" [ref=e47] [cursor=pointer]:
+              - /url: https://www.openstreetmap.org/copyright
+        - generic [ref=e48]:
+          - button "Zoom in" [ref=e49] [cursor=pointer]
+          - button "Zoom out" [ref=e51] [cursor=pointer]
+    - complementary "Analysis panel" [ref=e53]:
+      - button "Hide analysis panel" [ref=e55] [cursor=pointer]:
+        - img [ref=e56]
+        - generic [ref=e58]: Analysis
+      - generic [ref=e179]:
+        - generic [ref=e180] [cursor=pointer]:
+          - generic [ref=e181]:
+            - button "Analysis" [ref=e182]
+            - text: / Isochrone
+          - button "Close analysis detail" [ref=e183]:
+            - img [ref=e184]
+        - generic [ref=e187]:
+          - generic [ref=e188]:
+            - generic [ref=e189]: Network Layers
+            - combobox "Network Layers" [ref=e190]:
+              - option "No valid layers" [disabled] [selected]
+          - generic [ref=e191]:
+            - generic [ref=e192]: Walking
+            - spinbutton "Walking minutes" [ref=e193]: "5"
+            - emphasis [ref=e194]: minutes
+          - generic [ref=e195]:
+            - generic [ref=e196]: Speed
+            - spinbutton "Speed km/h" [ref=e197]: "4"
+            - emphasis [ref=e198]: km/h
+          - button "Run" [disabled] [ref=e199]
+          - paragraph [ref=e200]: Uses the current radius center, then follows the selected street or line network. Default walking speed is 4 km/h.
+          - paragraph [ref=e201]: Download OSM streets or upload a line GeoJSON first.

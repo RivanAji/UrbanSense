@@ -1,0 +1,93 @@
+[   37960ms] [WARNING] <meta name="apple-mobile-web-app-capable" content="yes"> is deprecated. Please include <meta name="mobile-web-app-capable" content="yes"> @ https://spacio.ai/:0
+[   41354ms] [ERROR] Hydration completed but contains mismatches. @ https://spacio.ai/_nuxt/DV_DykrU.js:1
+[   41865ms] [WARNING] <meta name="apple-mobile-web-app-capable" content="yes"> is deprecated. Please include <meta name="mobile-web-app-capable" content="yes"> @ https://spacio.ai/students:0
+[  106147ms] [ERROR] Error: <svg> attribute width: Expected length, "auto". @ https://app.spacio.ai/assets/index-DY-8for6.js:17
+[  106147ms] [ERROR] Error: <svg> attribute height: Expected length, "auto". @ https://app.spacio.ai/assets/index-DY-8for6.js:17
+[  106147ms] [ERROR] Error: <svg> attribute width: Expected length, "auto". @ https://app.spacio.ai/assets/index-DY-8for6.js:17
+[  106148ms] [ERROR] Error: <svg> attribute height: Expected length, "auto". @ https://app.spacio.ai/assets/index-DY-8for6.js:17
+[  106160ms] [ERROR] Error: <path> attribute d: Expected number, "…0 1-4.065 6.634LZ". @ https://app.spacio.ai/assets/index-DY-8for6.js:17
+[  112292ms] [ERROR] Failed to load resource: the server responded with a status of 404 () @ https://app.spacio.ai/cdn-cgi/rum?:0
+[  112535ms] [LOG] [SocketClient] ✓ WebSocket connected @ https://app.spacio.ai/assets/MainWraper-Bu-FVFLg.js:2068
+[  123287ms] [WARNING] WARNING: Too many active WebGL contexts. Oldest context will be lost. @ :0
+[  148120ms] [ERROR] Failed to load resource: net::ERR_TIMED_OUT @ https://static.doubleclick.net/instream/ad_status.js:0
+[  168063ms] [ERROR] Failed to load resource: net::ERR_TIMED_OUT @ https://static.doubleclick.net/instream/ad_status.js:0
+[  168065ms] [ERROR] Failed to load resource: net::ERR_TIMED_OUT @ https://static.doubleclick.net/instream/ad_status.js:0
+[  168065ms] [ERROR] Failed to load resource: net::ERR_TIMED_OUT @ https://static.doubleclick.net/instream/ad_status.js:0
+[  168065ms] [ERROR] Failed to load resource: net::ERR_TIMED_OUT @ https://static.doubleclick.net/instream/ad_status.js:0
+[  168065ms] [ERROR] Failed to load resource: net::ERR_TIMED_OUT @ https://static.doubleclick.net/instream/ad_status.js:0
+[  178153ms] [ERROR] Failed to load resource: net::ERR_TIMED_OUT @ https://static.doubleclick.net/instream/ad_status.js:0
+[  198093ms] [ERROR] Failed to load resource: net::ERR_TIMED_OUT @ https://static.doubleclick.net/instream/ad_status.js:0
+[  198096ms] [ERROR] Failed to load resource: net::ERR_TIMED_OUT @ https://static.doubleclick.net/instream/ad_status.js:0
+[  198096ms] [ERROR] Failed to load resource: net::ERR_TIMED_OUT @ https://static.doubleclick.net/instream/ad_status.js:0
+[  198096ms] [ERROR] Failed to load resource: net::ERR_TIMED_OUT @ https://static.doubleclick.net/instream/ad_status.js:0
+[  198096ms] [ERROR] Failed to load resource: net::ERR_TIMED_OUT @ https://static.doubleclick.net/instream/ad_status.js:0
+[  208224ms] [ERROR] Failed to load resource: net::ERR_TIMED_OUT @ https://static.doubleclick.net/instream/ad_status.js:0
+[  228121ms] [ERROR] Failed to load resource: net::ERR_TIMED_OUT @ https://static.doubleclick.net/instream/ad_status.js:0
+[  228122ms] [ERROR] Failed to load resource: net::ERR_TIMED_OUT @ https://static.doubleclick.net/instream/ad_status.js:0
+[  228122ms] [ERROR] Failed to load resource: net::ERR_TIMED_OUT @ https://static.doubleclick.net/instream/ad_status.js:0
+[  228122ms] [ERROR] Failed to load resource: net::ERR_TIMED_OUT @ https://static.doubleclick.net/instream/ad_status.js:0
+[  371053ms] [ERROR] Error: <svg> attribute width: Expected length, "auto". @ https://app.spacio.ai/assets/index-DY-8for6.js:17
+[  371053ms] [ERROR] Error: <svg> attribute height: Expected length, "auto". @ https://app.spacio.ai/assets/index-DY-8for6.js:17
+[  371054ms] [ERROR] Error: <svg> attribute width: Expected length, "auto". @ https://app.spacio.ai/assets/index-DY-8for6.js:17
+[  371054ms] [ERROR] Error: <svg> attribute height: Expected length, "auto". @ https://app.spacio.ai/assets/index-DY-8for6.js:17
+[  371075ms] [ERROR] Error: <path> attribute d: Expected number, "…0 1-4.065 6.634LZ". @ https://app.spacio.ai/assets/index-DY-8for6.js:17
+[  373071ms] [ERROR] DocumentStorageApi request error: AxiosError: Request failed with status code 404 @ https://app.spacio.ai/assets/MainWraper-Bu-FVFLg.js:1913
+[  373071ms] [ERROR] Error fetching project: AxiosError: Request failed with status code 404 @ https://app.spacio.ai/assets/MainWraper-Bu-FVFLg.js:1913
+[  537545ms] [LOG] action-click {title: plottool} @ https://app.spacio.ai/assets/index-DY-8for6.js:41
+[  552156ms] [ERROR] Error: <path> attribute d: Expected number, "…0 1-4.065 6.634LZ". @ https://app.spacio.ai/assets/index-DY-8for6.js:17
+[  614770ms] [LOG] segment is shorter than reductionLengthPerSegment @ https://app.spacio.ai/assets/MainWraper-Bu-FVFLg.js:86
+[  614771ms] [LOG] segment is shorter than reductionLengthPerSegment @ https://app.spacio.ai/assets/MainWraper-Bu-FVFLg.js:86
+[  614771ms] [LOG] no valid domain for segment 1 @ https://app.spacio.ai/assets/MainWraper-Bu-FVFLg.js:30
+[  614782ms] [LOG] no valid domain for segment 1 @ https://app.spacio.ai/assets/MainWraper-Bu-FVFLg.js:30
+[  616420ms] [LOG] segment is shorter than reductionLengthPerSegment @ https://app.spacio.ai/assets/MainWraper-Bu-FVFLg.js:86
+[  616420ms] [LOG] segment is shorter than reductionLengthPerSegment @ https://app.spacio.ai/assets/MainWraper-Bu-FVFLg.js:86
+[  616420ms] [LOG] no valid domain for segment 1 @ https://app.spacio.ai/assets/MainWraper-Bu-FVFLg.js:30
+[  616430ms] [LOG] no valid domain for segment 1 @ https://app.spacio.ai/assets/MainWraper-Bu-FVFLg.js:30
+[  620749ms] [LOG] no valid domain for segment 2 @ https://app.spacio.ai/assets/MainWraper-Bu-FVFLg.js:30
+[  620766ms] [LOG] no valid domain for segment 2 @ https://app.spacio.ai/assets/MainWraper-Bu-FVFLg.js:30
+[  621138ms] [LOG] no valid domain for segment 2 @ https://app.spacio.ai/assets/MainWraper-Bu-FVFLg.js:30
+[  621154ms] [LOG] no valid domain for segment 2 @ https://app.spacio.ai/assets/MainWraper-Bu-FVFLg.js:30
+[  621575ms] [LOG] no valid domain for segment 2 @ https://app.spacio.ai/assets/MainWraper-Bu-FVFLg.js:30
+[  621597ms] [LOG] no valid domain for segment 2 @ https://app.spacio.ai/assets/MainWraper-Bu-FVFLg.js:30
+[  632506ms] [LOG] no valid domain for segment 2 @ https://app.spacio.ai/assets/MainWraper-Bu-FVFLg.js:30
+[  632518ms] [LOG] no valid domain for segment 2 @ https://app.spacio.ai/assets/MainWraper-Bu-FVFLg.js:30
+[  632987ms] [LOG] no valid domain for segment 2 @ https://app.spacio.ai/assets/MainWraper-Bu-FVFLg.js:30
+[  633484ms] [LOG] no valid domain for segment 2 @ https://app.spacio.ai/assets/MainWraper-Bu-FVFLg.js:30
+[  634545ms] [LOG] no valid domain for segment 2 @ https://app.spacio.ai/assets/MainWraper-Bu-FVFLg.js:30
+[  634984ms] [LOG] no valid domain for segment 2 @ https://app.spacio.ai/assets/MainWraper-Bu-FVFLg.js:30
+[  688964ms] [LOG] action-click {title: generatePlot} @ https://app.spacio.ai/assets/index-DY-8for6.js:41
+[  694747ms] [LOG] action-click {title: generatePlot} @ https://app.spacio.ai/assets/index-DY-8for6.js:41
+[  717761ms] [LOG] action-click {title: buildingtool} @ https://app.spacio.ai/assets/index-DY-8for6.js:41
+[  742746ms] [LOG] action-click {title: buildingtool} @ https://app.spacio.ai/assets/index-DY-8for6.js:41
+[  766576ms] [ERROR] Error: <path> attribute d: Expected number, "…0 1-4.065 6.634LZ". @ https://app.spacio.ai/assets/index-DY-8for6.js:17
+[  771487ms] [ERROR] Error: <path> attribute d: Expected number, "…0 1-4.065 6.634LZ". @ https://app.spacio.ai/assets/index-DY-8for6.js:17
+[  782554ms] [ERROR] Error: <path> attribute d: Expected number, "…0 1-4.065 6.634LZ". @ https://app.spacio.ai/assets/index-DY-8for6.js:17
+[  799962ms] [LOG] action-click {title: treetool} @ https://app.spacio.ai/assets/index-DY-8for6.js:41
+[  813112ms] [LOG] action-click {title: parkingtool} @ https://app.spacio.ai/assets/index-DY-8for6.js:41
+[ 1097481ms] [ERROR] Error: <path> attribute d: Expected number, "…0 1-4.065 6.634LZ". @ https://app.spacio.ai/assets/index-DY-8for6.js:17
+[ 1155567ms] [INFO] Autofocus processing was blocked because a document already has a focused element. @ https://app.spacio.ai/teams/dceb9b76-583a-47f7-a061-18d7e390effd/projects/08b11b2f-e0ec-4db7-ab43-7a3b09ceae49/sketches/3c6ba2b9-c13b-43bf-b804-8e012575d854:0
+[ 2353047ms] [LOG] [SocketClient] ✓ WebSocket connected @ https://app.spacio.ai/assets/MainWraper-Bu-FVFLg.js:2068
+[ 3848584ms] [LOG] [SocketClient] ✓ WebSocket connected @ https://app.spacio.ai/assets/MainWraper-Bu-FVFLg.js:2068
+[ 3958198ms] [LOG] [SocketClient] ✓ WebSocket connected @ https://app.spacio.ai/assets/MainWraper-Bu-FVFLg.js:2068
+[ 7010819ms] [ERROR] we @ https://app.spacio.ai/assets/index-DY-8for6.js:41
+[ 7010821ms] [ERROR] error fetching sketch we @ https://app.spacio.ai/assets/index-DY-8for6.js:41
+[ 7010822ms] [ERROR] Failed to load resource: net::ERR_NETWORK_CHANGED @ https://app.spacio.ai/api/sketches/3c6ba2b9-c13b-43bf-b804-8e012575d854/sketch-models:0
+[ 7045515ms] [LOG] [SocketClient] ✓ WebSocket connected @ https://app.spacio.ai/assets/MainWraper-Bu-FVFLg.js:2068
+[ 7103511ms] [ERROR] Failed to load resource: net::ERR_NETWORK_CHANGED @ https://app.spacio.ai/version.txt?v=0.018608957212306376:0
+[ 7103515ms] [ERROR] we @ https://app.spacio.ai/assets/index-DY-8for6.js:41
+[ 7103516ms] [ERROR] Failed to load resource: net::ERR_NETWORK_CHANGED @ https://app.spacio.ai/api/teams/dceb9b76-583a-47f7-a061-18d7e390effd/entitlements:0
+[ 7103516ms] [ERROR] we @ https://app.spacio.ai/assets/index-DY-8for6.js:41
+[ 7103516ms] [ERROR] error fetching team we @ https://app.spacio.ai/assets/index-DY-8for6.js:41
+[ 7103517ms] [ERROR] Failed to load resource: net::ERR_NETWORK_CHANGED @ https://app.spacio.ai/api/teams/dceb9b76-583a-47f7-a061-18d7e390effd:0
+[ 7103517ms] [ERROR] we @ https://app.spacio.ai/assets/index-DY-8for6.js:41
+[ 7103517ms] [ERROR] error fetching sketch we @ https://app.spacio.ai/assets/index-DY-8for6.js:41
+[ 7103519ms] [ERROR] Failed to load resource: net::ERR_NETWORK_CHANGED @ https://app.spacio.ai/api/sketches/3c6ba2b9-c13b-43bf-b804-8e012575d854/sketch-models:0
+[ 7103519ms] [ERROR] we @ https://app.spacio.ai/assets/index-DY-8for6.js:41
+[ 7103520ms] [ERROR] error fetching project sharing we @ https://app.spacio.ai/assets/index-DY-8for6.js:41
+[ 7103520ms] [ERROR] Failed to load resource: net::ERR_NETWORK_CHANGED @ https://app.spacio.ai/api/projects/08b11b2f-e0ec-4db7-ab43-7a3b09ceae49/sharing:0
+[ 7103520ms] [ERROR] we @ https://app.spacio.ai/assets/index-DY-8for6.js:41
+[ 7103521ms] [ERROR] error fetching project we @ https://app.spacio.ai/assets/index-DY-8for6.js:41
+[ 7103521ms] [ERROR] Failed to load resource: net::ERR_NETWORK_CHANGED @ https://app.spacio.ai/api/projects/08b11b2f-e0ec-4db7-ab43-7a3b09ceae49:0
+[ 7103521ms] [ERROR] we @ https://app.spacio.ai/assets/index-DY-8for6.js:41
+[ 7103521ms] [ERROR] error fetching shareable users we @ https://app.spacio.ai/assets/index-DY-8for6.js:41
+[ 7103521ms] [ERROR] Failed to load resource: net::ERR_NETWORK_CHANGED @ https://app.spacio.ai/api/projects/08b11b2f-e0ec-4db7-ab43-7a3b09ceae49/shareable-users:0

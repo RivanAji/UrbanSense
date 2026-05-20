@@ -1,0 +1,48 @@
+# Node
+node_modules/
+dist/
+.vite/
+
+# Tests
+coverage/
+test-results/
+playwright-report/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+
+# UrbanSense temporary jobs
+tmp/
+backend/.venv/
+backend/.venv312/
+backend/tmp/
+backend/__pycache__/
+*.pyc
+**/tmp/urbansense/
+
+# Downloaded imagery and generated heavy outputs
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.tif
+*.tiff
+*.ply
+*.pcd
+*.npz
+
+# OS files
+.DS_Store
+__MACOSX/
+
+# Reports not meant for source control
+*.key
+*.pdf
+
+# Local scripts not meant for GitHub
+local_scripts/
+private_scripts/

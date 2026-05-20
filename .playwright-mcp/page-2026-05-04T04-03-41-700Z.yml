@@ -1,0 +1,82 @@
+- main [ref=e3]:
+  - generic [ref=e7]: UrbanSense 1.0
+  - generic [ref=e8]:
+    - complementary "UrbanSense tools" [ref=e9]:
+      - navigation "Primary tools" [ref=e10]:
+        - button "Radius" [ref=e11] [cursor=pointer]:
+          - img [ref=e12]
+        - button "Layers" [pressed] [ref=e16] [cursor=pointer]:
+          - img [ref=e17]
+        - button "Report" [ref=e21] [cursor=pointer]:
+          - img [ref=e22]
+        - button "Download" [ref=e24] [cursor=pointer]:
+          - img [ref=e25]
+      - region "Layers" [ref=e173]:
+        - generic [ref=e174]:
+          - heading "Layers" [level=1] [ref=e175]
+          - button "Add" [ref=e176] [cursor=pointer]:
+            - img [ref=e177]
+            - text: Add
+        - group "Add layer" [ref=e178]:
+          - button "Upload CSV" [ref=e179] [cursor=pointer]
+          - button "Upload GeoJSON" [ref=e180] [cursor=pointer]
+          - button "Choose File"
+          - button "Choose File"
+        - generic [ref=e181]:
+          - generic [ref=e182]:
+            - generic [ref=e184]:
+              - text: Boundary
+              - generic [ref=e185]: TEMP
+            - button "Zoom to Boundary" [ref=e186] [cursor=pointer]:
+              - img [ref=e187]
+            - button "Hide Boundary" [pressed] [ref=e192] [cursor=pointer]:
+              - img [ref=e193]
+            - button "Delete Boundary" [ref=e196] [cursor=pointer]:
+              - img [ref=e197]
+          - generic [ref=e223]:
+            - generic [ref=e225]:
+              - text: OSM Streets
+              - generic [ref=e226]: RESULT
+            - button "Zoom to OSM Streets" [ref=e227] [cursor=pointer]:
+              - img [ref=e228]
+            - button "Hide OSM Streets" [pressed] [ref=e233] [cursor=pointer]:
+              - img [ref=e234]
+            - button "Delete OSM Streets" [ref=e237] [cursor=pointer]:
+              - img [ref=e238]
+    - generic "Interactive urban sensing map" [ref=e41]:
+      - region "Map" [ref=e42]
+      - generic:
+        - group [ref=e43]:
+          - generic "Toggle attribution" [ref=e44] [cursor=pointer]
+          - generic [ref=e45]:
+            - text: UrbanSense |
+            - link "© MapTiler" [ref=e202] [cursor=pointer]:
+              - /url: https://www.maptiler.com/copyright/
+            - link "© OpenStreetMap contributors" [ref=e203] [cursor=pointer]:
+              - /url: https://www.openstreetmap.org/copyright
+        - generic [ref=e46]:
+          - button "Zoom in" [ref=e47] [cursor=pointer]
+          - button "Zoom out" [ref=e49] [cursor=pointer]
+    - complementary "Analysis panel" [ref=e51]:
+      - button "Hide analysis panel" [active] [ref=e244] [cursor=pointer]:
+        - img [ref=e54]
+        - generic [ref=e245]: Analysis
+      - generic [ref=e246]:
+        - generic [ref=e247] [cursor=pointer]:
+          - generic [ref=e248]:
+            - button "Analysis" [ref=e249]
+            - text: / OpenStreetMap
+          - button "Close analysis detail" [ref=e250]:
+            - img [ref=e251]
+        - generic [ref=e254]:
+          - generic [ref=e255]:
+            - generic [ref=e256]: Download Data
+            - combobox "Download Data" [ref=e257]:
+              - option "Download building"
+              - option "Download street" [selected]
+          - generic [ref=e258]:
+            - generic [ref=e259]: Layers
+            - combobox "Layers" [ref=e260]:
+              - option "Select layer" [disabled]
+              - option "Boundary" [selected]
+          - button "Download" [ref=e261] [cursor=pointer]

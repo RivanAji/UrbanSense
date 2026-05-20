@@ -1,0 +1,69 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": { "id": "sample-1", "source": "sample" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[-73.9917, 40.7414], [-73.9909, 40.7412], [-73.9912, 40.7405], [-73.992, 40.7407], [-73.9917, 40.7414]]]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": { "id": "sample-2", "source": "sample" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[-73.9898, 40.741], [-73.9889, 40.7408], [-73.9892, 40.7402], [-73.9901, 40.7404], [-73.9898, 40.741]]]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": { "id": "sample-3", "source": "sample" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[-73.9905, 40.7395], [-73.9897, 40.7393], [-73.99, 40.7387], [-73.9908, 40.7389], [-73.9905, 40.7395]]]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": { "id": "sample-4", "source": "sample" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[-73.9885, 40.7398], [-73.9876, 40.7396], [-73.9879, 40.7389], [-73.9888, 40.7391], [-73.9885, 40.7398]]]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": { "id": "sample-5", "source": "sample" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[-73.9924, 40.7392], [-73.9916, 40.739], [-73.9919, 40.7384], [-73.9927, 40.7386], [-73.9924, 40.7392]]]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": { "id": "sample-6", "source": "sample" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[-73.9909, 40.7422], [-73.9901, 40.742], [-73.9904, 40.7414], [-73.9912, 40.7416], [-73.9909, 40.7422]]]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": { "id": "sample-7", "source": "sample" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[-73.9888, 40.7423], [-73.988, 40.7421], [-73.9883, 40.7415], [-73.9891, 40.7417], [-73.9888, 40.7423]]]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": { "id": "sample-8", "source": "sample" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[-73.9931, 40.7402], [-73.9924, 40.74], [-73.9927, 40.7394], [-73.9934, 40.7396], [-73.9931, 40.7402]]]
+      }
+    }
+  ]
+}

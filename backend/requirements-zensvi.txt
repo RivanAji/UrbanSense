@@ -1,0 +1,9 @@
+torch
+torchvision
+transformers
+pandas
+opencv-python
+tqdm
+pillow
+scipy
+pytorch-lightning
