@@ -7,6 +7,7 @@ dist/
 coverage/
 test-results/
 playwright-report/
+.playwright-mcp/
 
 # Python
 __pycache__/
@@ -38,11 +39,15 @@ backend/__pycache__/
 # OS files
 .DS_Store
 __MACOSX/
+.vscode/
 
 # Reports not meant for source control
 *.key
 *.pdf
+PRD.md
 
 # Local scripts not meant for GitHub
 local_scripts/
 private_scripts/
+local_runs/
+output_gsv/
