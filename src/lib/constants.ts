@@ -16,7 +16,9 @@ export const SQUARE_METERS_PER_ACRE = 4046.8564224;
 export const OVERPASS_API_URL =
   import.meta.env.VITE_OVERPASS_API_URL ?? "https://lz4.overpass-api.de/api/interpreter";
 export const URBANSENSE_API_URL =
-  import.meta.env.VITE_URBANSENSE_API_URL ?? "http://127.0.0.1:8000";
+  import.meta.env.VITE_URBANSENSE_API_URL ??
+  import.meta.env.VITE_API_BASE_URL ??
+  "http://127.0.0.1:8000";
 export const MAP_STYLE_URL =
   import.meta.env.VITE_MAP_STYLE_URL ||
   "https://api.maptiler.com/maps/dataviz-v4/style.json?key=EZAnTALl4hggAeXvDP0X";
