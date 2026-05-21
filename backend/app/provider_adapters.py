@@ -483,8 +483,16 @@ def image_index(output_dir: Path) -> dict[str, str]:
 
 
 def ensure_local_libs() -> None:
-    repo_root = Path(__file__).resolve().parents[2]
-    paths = [repo_root / "libs", repo_root / "libs" / "ZenSVI-main" / "src"]
+    current_file = Path(__file__).resolve()
+    candidate_roots = [*current_file.parents, Path.cwd(), *Path.cwd().parents]
+    paths: list[Path] = []
+    for root in candidate_roots:
+        paths.extend([
+            root / "libs",
+            root / "libs" / "ZenSVI-main" / "src",
+            root.parent / "libs",
+            root.parent / "libs" / "ZenSVI-main" / "src",
+        ])
     for path in paths:
         if path.exists() and str(path) not in sys.path:
             sys.path.insert(0, str(path))
