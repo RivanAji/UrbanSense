@@ -288,10 +288,33 @@ def import_provider(request: ImportProviderRequest, settings: Settings, store: J
     }
 
 
-def run_segmentation(job_id: str, input_layer_id: str, store: JobStore) -> dict[str, Any]:
+def run_segmentation(job_id: str, input_layer_id: str, store: JobStore, settings: Settings | None = None) -> dict[str, Any]:
     job = store.read_job(job_id)
     source = job["layers"].get(input_layer_id) or first_imagery_layer(job)
-    result = run_zensvi_segmentation(source, store.dir(job_id))
+    try:
+        result = run_zensvi_segmentation(source, store.dir(job_id))
+    except HTTPException as error:
+        # ZenSVI unavailable: fall back to mock results when mock_processing is enabled
+        if error.status_code == 501 and settings and settings.mock_processing:
+            features = []
+            for feature in source.get("features", []):
+                features.append({
+                    **feature,
+                    "properties": {
+                        **feature.get("properties", {}),
+                        "gvi": 0.4,
+                        "bvi": 0.3,
+                        "svi": 0.1,
+                        "rvi": 0.15,
+                        "other": 0.05,
+                        "total": 1,
+                        "status": "RESULT",
+                    },
+                })
+            result = {"type": "FeatureCollection", "features": features, "properties": {"failed_count": 0}}
+        else:
+            raise
+
     summary = summarize(result, ["gvi", "bvi", "svi", "rvi", "other", "total"])
     failed_count = int(result.get("properties", {}).get("failed_count", 0))
     job["results"]["segmentation"] = result

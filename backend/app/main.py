@@ -96,8 +96,12 @@ def segmentation_preview(job_id: str, sample_id: str, store: JobStore = Depends(
 
 
 @app.post("/api/analysis/segmentation")
-def analysis_segmentation(request: AnalysisRequest, store: JobStore = Depends(get_store)) -> dict[str, object]:
-    return run_segmentation(request.job_id, request.input_layer_id, store)
+def analysis_segmentation(
+    request: AnalysisRequest,
+    settings: Settings = Depends(get_settings),
+    store: JobStore = Depends(get_store),
+) -> dict[str, object]:
+    return run_segmentation(request.job_id, request.input_layer_id, store, settings)
 
 
 @app.post("/api/analysis/perception")
