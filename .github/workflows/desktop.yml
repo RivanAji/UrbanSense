@@ -1,0 +1,116 @@
+name: Desktop build
+
+# Builds UrbanSense installers on each OS (PyInstaller cannot cross-compile).
+# Push a tag like v0.1.0 to publish a GitHub Release; run manually to just get artifacts.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+env:
+  # Model packages are published once (tools/export_models) to this release.
+  MODELS_RELEASE: models-v1
+  SEGMENTATION_MODEL: segmentation-segformer-b2-cityscapes
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            builder: --mac dmg --arm64
+            app: release/mac-arm64/UrbanSense.app/Contents/MacOS/UrbanSense
+          - os: macos-13
+            builder: --mac dmg --x64
+            app: release/mac/UrbanSense.app/Contents/MacOS/UrbanSense
+          - os: windows-latest
+            builder: --win nsis --x64
+            app: release/win-unpacked/UrbanSense.exe
+          - os: ubuntu-22.04
+            builder: --linux AppImage deb --x64
+            app: release/linux-unpacked/urbansense
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+
+      - name: Download bundled segmentation model
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "dist-models/$SEGMENTATION_MODEL"
+          gh release download "$MODELS_RELEASE" --pattern "$SEGMENTATION_MODEL.*" --dir dist-models
+          mv "dist-models/$SEGMENTATION_MODEL.onnx" "dist-models/$SEGMENTATION_MODEL/model.onnx"
+          mv "dist-models/$SEGMENTATION_MODEL.json" "dist-models/$SEGMENTATION_MODEL/manifest.json"
+
+      - name: Build backend sidecar
+        working-directory: backend
+        run: |
+          uv venv --python 3.12 .venv-core
+          uv pip install --python .venv-core -r requirements-core.txt pyinstaller pytest httpx
+          if [ "$RUNNER_OS" = "Windows" ]; then BIN=.venv-core/Scripts; else BIN=.venv-core/bin; fi
+          $BIN/python -m pytest -q tests
+          $BIN/pyinstaller --noconfirm --log-level WARN urbansense-core.spec
+
+      - name: Build desktop app
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          npm ci
+          npm run build:desktop-web
+          npx electron-builder ${{ matrix.builder }} --publish never
+
+      - name: Smoke test packaged app
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            sudo apt-get update && sudo apt-get install -y xvfb libfuse2
+            xvfb-run -a "${{ matrix.app }}" --no-sandbox --smoke-test=smoke-${{ matrix.os }}.png
+          else
+            "${{ matrix.app }}" --smoke-test=smoke-${{ matrix.os }}.png
+          fi
+
+      - name: Report size
+        run: du -sh release/*.dmg release/*.exe release/*.AppImage release/*.deb 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: urbansense-${{ matrix.os }}
+          path: |
+            release/*.dmg
+            release/*.exe
+            release/*.AppImage
+            release/*.deb
+            smoke-*.png
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: |
+            artifacts/*.dmg
+            artifacts/*.exe
+            artifacts/*.AppImage
+            artifacts/*.deb

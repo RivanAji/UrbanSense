@@ -1,25 +1,36 @@
-import { useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { area } from "@turf/turf";
-import type { Feature, FeatureCollection, Geometry } from "geojson";
-import { importProvider, runPerception, runSegmentation, uploadCsv, uploadGeoJson } from "../api/urbansenseApi";
+import type { Feature, FeatureCollection, Geometry, MultiPolygon, Polygon } from "geojson";
+import {
+  fetchProgress,
+  importPhotoFolder,
+  importProvider,
+  runPerception,
+  runSegmentation,
+  uploadCsv,
+  uploadGeoJson,
+  type OsmSource
+} from "../api/urbansenseApi";
 import { MapView } from "../components/map-view/MapView";
 import { RadiusControl } from "../components/radius-control/RadiusControl";
 import type { RadiusKilometers } from "../features/catchment/catchment.types";
 import { calculateCatchmentMetrics, createCatchmentCircle } from "../features/catchment/catchment.utils";
+import { calculateFigureGroundMetrics, clipToSite } from "../features/figure-ground/figureGround.utils";
+import type { FigureGroundMetrics } from "../features/figure-ground/figureGround.types";
 import type {
   AnalysisReport,
   PerceptionSample,
   PerceptionSummary,
   ProcessingStatus,
   ProviderId,
-  ResolutionMode,
+  PerceptionMetric,
   SegmentationMetric,
   SegmentationSample,
   SegmentationSummary,
-  TransformMode,
   UrbanSenseLayer,
-  FovMode
+  ViewSettings
 } from "../features/layers/layers.types";
+import { DEFAULT_VIEW, ViewPicker } from "../components/view-picker/ViewPicker";
 import { DEFAULT_CENTER, DEFAULT_RADIUS_KILOMETERS } from "../lib/constants";
 import type { LngLat } from "../lib/geo";
 import "./App.css";
@@ -37,7 +48,8 @@ type AnalysisView =
   | "segmentation"
   | "perception"
   | "figure_ground"
-  | "catchment_area";
+  | "catchment_area"
+  | "photo_folder";
 
 type IconName =
   | "radius"
@@ -63,7 +75,8 @@ type IconName =
   | "smile"
   | "spark"
   | "meh"
-  | "sad";
+  | "sad"
+  | "folder";
 
 type ReportMetric = {
   key: string;
@@ -79,22 +92,16 @@ const leftTools: Array<{ id: LeftTool; label: string; icon: IconName }> = [
   { id: "download", label: "Download", icon: "download" }
 ];
 
-const transformOptions: Array<{ value: TransformMode; label: string; icon: IconName }> = [
-  { value: "panorama", label: "360 Degree", icon: "map" },
-  { value: "perspective", label: "Perspective View", icon: "building" },
-  { value: "fisheye", label: "Bird Eye View", icon: "sky" }
-];
+// Matches the backend's max_points_per_job.
+const MAX_POINTS_PER_JOB = 1000;
 
-const resolutionOptions: Array<{ value: ResolutionMode; label: string; detail: string }> = [
-  { value: "low", label: "Low", detail: "512 x 216" },
-  { value: "medium", label: "Medium", detail: "1024 x 512" },
-  { value: "high", label: "High", detail: "2048 x 1024" }
-];
-
-const fovOptions: Array<{ value: FovMode; label: string; detail: string }> = [
-  { value: "narrow", label: "Narrow", detail: "60°" },
-  { value: "standard", label: "Standard", detail: "90°" },
-  { value: "wide", label: "Wide", detail: "110°" }
+const perceptionOptions: Array<{ value: PerceptionMetric; label: string }> = [
+  { value: "safety", label: "Safety" },
+  { value: "wealthy", label: "Wealthy" },
+  { value: "lively", label: "Lively" },
+  { value: "beautiful", label: "Beautiful" },
+  { value: "boring", label: "Boring" },
+  { value: "depressing", label: "Depressing" }
 ];
 
 function App() {
@@ -109,16 +116,26 @@ function App() {
   const [error, setError] = useState<string | null>(null);
   const [selectedLayerId, setSelectedLayerId] = useState("boundary");
   const [query, setQuery] = useState<"building" | "street">("building");
+  const [osmSource, setOsmSource] = useState<OsmSource>("auto");
   const [gsSubset, setGsSubset] = useState<"all_data" | "manual_labels" | "train" | "test" | "img_tar">("manual_labels");
   const [pointSpacingMeters, setPointSpacingMeters] = useState(50);
   const [walkingMinutes, setWalkingMinutes] = useState(5);
   const [walkingSpeedKmh, setWalkingSpeedKmh] = useState(4);
   const [heatmapAttribute, setHeatmapAttribute] = useState("gvi");
   const [apiKey, setApiKey] = useState("");
-  const [transform, setTransform] = useState<TransformMode>("perspective");
+  const [rememberApiKey, setRememberApiKey] = useState(false);
+  const [viewSettings, setViewSettings] = useState<ViewSettings>(DEFAULT_VIEW);
   const [segmentationMetric, setSegmentationMetric] = useState<SegmentationMetric>("gvi");
-  const [resolution, setResolution] = useState<ResolutionMode>("low");
-  const [fov, setFov] = useState<FovMode>("standard");
+  const [perceptionMetric, setPerceptionMetric] = useState<PerceptionMetric>("safety");
+  useEffect(() => {
+    window.urbansenseDesktop?.getSecret("mapillary_api_key").then((saved) => {
+      if (saved) {
+        setApiKey(saved);
+        setRememberApiKey(true);
+      }
+    });
+  }, []);
+  const [photoFolder, setPhotoFolder] = useState<PhotoFolderState | null>(null);
   const [focusLayer, setFocusLayer] = useState<{ layerId: string; nonce: number } | null>(null);
   const [report, setReport] = useState<AnalysisReport>({
     pointCount: 0,
@@ -178,6 +195,34 @@ function App() {
     setProcessingDetail(detail);
     setProgressPercent(0);
     window.requestAnimationFrame(() => setProgressPercent(8));
+  }
+
+  // Polls the backend while a long request runs so the status line shows each step, like terminal output.
+  async function withLiveProgress<T>(run: (taskId: string) => Promise<T>): Promise<T> {
+    const taskId = `task_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    let polling = true;
+    const poll = async () => {
+      while (polling) {
+        try {
+          const progress = await fetchProgress(taskId);
+          if (polling && progress.message) {
+            setProcessingDetail(progress.message);
+            if (progress.total) {
+              setProgressPercent(Math.max(8, Math.min(97, ((progress.done ?? 0) / progress.total) * 100)));
+            }
+          }
+        } catch {
+          // Progress is cosmetic; the request itself reports errors.
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 400));
+      }
+    };
+    void poll();
+    try {
+      return await run(taskId);
+    } finally {
+      polling = false;
+    }
   }
 
   function finishProcessing(status: "Completed" | "Failed" = "Completed") {
@@ -285,8 +330,10 @@ function App() {
     const inputCount = inputLayer?.geojson?.type === "FeatureCollection" ? inputLayer.geojson.features.length : 0;
     beginProcessing(
       provider === "osm" ? "Preparing temporary files" : "Fetching imagery",
-      provider === "google_streetview"
-        ? `Streetlevel queue: ${Math.max(inputCount, 1)} point${inputCount === 1 ? "" : "s"} · ${resolution} · ${fov} FoV`
+      provider === "osm" && osmSource === "geofabrik"
+        ? "Geofabrik: first use downloads the region file (Java ≈ 900 MB), then extracts your area"
+        : provider === "google_streetview"
+        ? `Streetlevel queue: ${Math.max(inputCount, 1)} point${inputCount === 1 ? "" : "s"} · zoom ${viewSettings.zoom} · ${viewSettings.width} px`
         : `${providerLabel(provider)} job running`
     );
     if (!inputLayer && provider !== "global_streetscape") {
@@ -296,18 +343,18 @@ function App() {
     }
 
     try {
-      const response = await importProvider({
+      const response = await withLiveProgress((taskId) => importProvider({
+        task_id: taskId,
         provider,
         input_layer_id: inputLayer?.id ?? "global_streetscape",
         input_layer_geojson: inputLayer?.geojson?.type === "FeatureCollection" ? inputLayer.geojson : undefined,
         query: provider === "osm" ? query : undefined,
+        osm_source: provider === "osm" ? osmSource : undefined,
         gs_subset: provider === "global_streetscape" ? gsSubset : undefined,
         api_key: provider === "mapillary" ? apiKey || undefined : undefined,
-        transform,
-        resolution,
-        fov,
-        max_points: 100
-      });
+        view: provider === "google_streetview" ? viewSettings : undefined,
+        max_points: Math.min(Math.max(inputCount, 1), MAX_POINTS_PER_JOB)
+      }));
       const geojson = response.points_geojson ?? response.geojson ?? createMockProviderLayer(provider, inputLayer?.geojson as FeatureCollection);
       const layer: UrbanSenseLayer = {
         id: response.output_layer.layer_id,
@@ -439,21 +486,20 @@ function App() {
     setError(null);
     beginProcessing("Preparing temporary files", "Solid / void from OSM buildings");
     const buildingCollection = toFeatureCollection(inputLayer.geojson);
-    const catchmentAreaSqMeters = area(catchmentCircle);
-    const buildingAreaSqMeters = buildingCollection.features
-      .filter((feature) => ["Polygon", "MultiPolygon"].includes(feature.geometry?.type ?? ""))
-      .reduce((total, feature) => total + area(feature), 0);
-    const solidPercent = catchmentAreaSqMeters > 0 ? Math.min(100, (buildingAreaSqMeters / catchmentAreaSqMeters) * 100) : 0;
-    const voidPercent = Math.max(0, 100 - solidPercent);
-    const features = buildingCollection.features.map((feature) => ({
+    const clipped = clipToSite(buildingCollection.features as Feature<Polygon | MultiPolygon>[], catchmentCircle);
+    const metrics = calculateFigureGroundMetrics(clipped, area(catchmentCircle));
+    const solidPercent = metrics.solidPercent;
+    const features = clipped.map((feature) => ({
       ...feature,
       properties: {
         ...(feature.properties ?? {}),
         analysis: "figure_ground",
         status: "RESULT",
-        solid_percent: Number(solidPercent.toFixed(1)),
-        void_percent: Number(voidPercent.toFixed(1)),
-        building_count: buildingCollection.features.length
+        solid_percent: metrics.solidPercent,
+        void_percent: metrics.voidPercent,
+        gsi: Number(metrics.gsi.toFixed(3)),
+        fsi: Number(metrics.fsi.toFixed(3)),
+        building_count: metrics.buildingCount
       }
     }));
     const layerId = `figure_ground_${Date.now()}`;
@@ -468,7 +514,8 @@ function App() {
       createdAt: new Date().toISOString()
     });
     setSelectedLayerId(layerId);
-    setReport((current) => ({ ...current, processedCount: features.length }));
+    setReport((current) => ({ ...current, processedCount: features.length, figureGround: metrics }));
+    setLeftTool("report");
     finishProcessing();
   }
 
@@ -482,7 +529,7 @@ function App() {
     setError(null);
     beginProcessing("Running segmentation", `${segmentationMetric.toUpperCase()} from ${inputLayer.name}`);
     try {
-      const response = await runSegmentation(inputLayer.jobId ?? "mock_job", inputLayer.id);
+      const response = await withLiveProgress((taskId) => runSegmentation(inputLayer.jobId ?? "mock_job", inputLayer.id, taskId));
       addSegmentationLayer(response.results_geojson, response.summary as SegmentationSummary, response.job_id);
     } catch (segmentationError) {
       const message = segmentationError instanceof Error ? segmentationError.message : "Segmentation failed";
@@ -494,7 +541,7 @@ function App() {
   function addSegmentationLayer(geojson: FeatureCollection, summary: SegmentationSummary, jobId?: string) {
     upsertLayer({
       id: `segmentation_${Date.now()}`,
-      name: `${segmentationLabel(segmentationMetric)} Result`,
+      name: `${segmentationLabel(segmentationMetric, geojson.features[0]?.properties?.metric_type)} Result`,
       type: "segmentation_result",
       status: "RESULT",
       visible: true,
@@ -525,7 +572,7 @@ function App() {
     setError(null);
     beginProcessing("Running perception", `Perception model on ${inputLayer.name}`);
     try {
-      const response = await runPerception(inputLayer.jobId ?? "mock_job", inputLayer.id);
+      const response = await withLiveProgress((taskId) => runPerception(inputLayer.jobId ?? "mock_job", inputLayer.id, taskId));
       addPerceptionLayer(response.results_geojson, response.summary as PerceptionSummary, response.job_id);
     } catch (perceptionError) {
       setError(perceptionError instanceof Error ? perceptionError.message : "Perception analysis failed");
@@ -536,14 +583,15 @@ function App() {
   function addPerceptionLayer(geojson: FeatureCollection, summary: PerceptionSummary, jobId?: string) {
     upsertLayer({
       id: `perception_${Date.now()}`,
-      name: "Perception Result",
+      name: `${perceptionLabel(perceptionMetric)} Perception`,
       type: "perception_result",
       status: "RESULT",
       visible: true,
       source: "analysis",
       geojson,
       createdAt: new Date().toISOString(),
-      jobId
+      jobId,
+      visualizationMetric: perceptionMetric
     });
     setReport((current) => ({
       ...current,
@@ -556,19 +604,53 @@ function App() {
     finishProcessing();
   }
 
+  async function handleLoadPhotoFolder(path: string, recursive: boolean) {
+    setError(null);
+    beginProcessing("Preparing temporary files", `Copying photos from ${path}`);
+    try {
+      const response = await importPhotoFolder(path, recursive);
+      setPhotoFolder({ jobId: response.job_id, layerId: response.layer_id, folder: response.folder, count: response.photo_count, rows: {} });
+      finishProcessing();
+    } catch (folderError) {
+      setError(folderError instanceof Error ? folderError.message : "Could not read the folder");
+      finishProcessing("Failed");
+    }
+  }
+
+  async function handleAnalyzePhotoFolder(kind: "segmentation" | "perception") {
+    if (!photoFolder) return;
+    setError(null);
+    beginProcessing(kind === "segmentation" ? "Running segmentation" : "Running perception", `${photoFolder.count} photos`);
+    try {
+      const response = await withLiveProgress((taskId) =>
+        kind === "segmentation"
+          ? runSegmentation(photoFolder.jobId, photoFolder.layerId, taskId)
+          : runPerception(photoFolder.jobId, photoFolder.layerId, taskId)
+      );
+      setPhotoFolder((current) => {
+        if (!current) return current;
+        const rows = { ...current.rows };
+        for (const feature of response.results_geojson.features) {
+          const properties = feature.properties ?? {};
+          const sampleId = String(properties.sample_id);
+          rows[sampleId] = { ...rows[sampleId], ...properties };
+        }
+        return { ...current, rows };
+      });
+      finishProcessing();
+    } catch (analysisError) {
+      setError(analysisError instanceof Error ? analysisError.message : "Analysis failed");
+      finishProcessing("Failed");
+    }
+  }
+
   return (
     <main className={`app-shell ${analysisOpen ? "" : "app-shell--analysis-collapsed"}`}>
-      <header className="app-header">
+      <header className={`app-header app-header--${window.urbansenseDesktop?.platform ?? "web"}`}>
         <div className="app-header__brand">
           <span className="app-header__mark" aria-hidden="true" />
-          <span>UrbanSense 1.0</span>
+          <span>UrbanSense</span>
         </div>
-        {isProcessing ? (
-          <div className="app-header__status" aria-label={`Processing status: ${processingStatus}`}>
-            <span className="app-header__status-fill" style={{ width: `${progressPercent}%` }} />
-            <span className="app-header__status-text">{processingDetail || processingStatus}</span>
-          </div>
-        ) : null}
       </header>
 
       <section className="app-workspace">
@@ -617,13 +699,15 @@ function App() {
             </button>
           </div>
           {analysisOpen && error ? <p className="analysis-panel__error" role="status">{error}</p> : null}
-            {analysisOpen && analysisView === "home" ? <AnalysisHome onNavigate={setAnalysisView} onSegmentationMetric={setSegmentationMetric} /> : null}
+            {analysisOpen && analysisView === "home" ? <AnalysisHome onNavigate={setAnalysisView} onSegmentationMetric={setSegmentationMetric} onPerceptionMetric={setPerceptionMetric} /> : null}
           {analysisOpen && analysisView === "osm" ? (
             <ProviderPanel
               title="OpenStreetMap"
               provider="osm"
               query={query}
               setQuery={setQuery}
+              osmSource={osmSource}
+              setOsmSource={setOsmSource}
               selectedLayerId={selectedLayerId}
               setSelectedLayerId={setSelectedLayerId}
               layers={boundaryLayers}
@@ -643,15 +727,16 @@ function App() {
               provider={analysisView}
               apiKey={apiKey}
               setApiKey={setApiKey}
+              rememberApiKey={rememberApiKey}
+              setRememberApiKey={(remember: boolean) => {
+                setRememberApiKey(remember);
+                void window.urbansenseDesktop?.setSecret("mapillary_api_key", remember ? apiKey : "");
+              }}
               selectedLayerId={selectedLayerId}
               setSelectedLayerId={setSelectedLayerId}
               layers={pointLayers}
-              transform={transform}
-              setTransform={setTransform}
-              resolution={resolution}
-              setResolution={setResolution}
-              fov={fov}
-              setFov={setFov}
+              viewSettings={viewSettings}
+              setViewSettings={setViewSettings}
               onRun={() => void handleImport(analysisView)}
               onBack={() => setAnalysisView("home")}
             />
@@ -706,6 +791,8 @@ function App() {
               layers={imageryLayers}
               selectedLayerId={selectedLayerId}
               setSelectedLayerId={setSelectedLayerId}
+              perceptionMetric={perceptionMetric}
+              setPerceptionMetric={setPerceptionMetric}
               onRun={() => void handlePerception()}
               onBack={() => setAnalysisView("home")}
             />
@@ -716,6 +803,15 @@ function App() {
               selectedLayerId={selectedLayerId}
               setSelectedLayerId={setSelectedLayerId}
               onRun={handleFigureGround}
+              onBack={() => setAnalysisView("home")}
+            />
+          ) : null}
+          {analysisOpen && analysisView === "photo_folder" ? (
+            <PhotoFolderPanel
+              state={photoFolder}
+              busy={isProcessing}
+              onLoad={(path, recursive) => void handleLoadPhotoFolder(path, recursive)}
+              onAnalyze={(kind) => void handleAnalyzePhotoFolder(kind)}
               onBack={() => setAnalysisView("home")}
             />
           ) : null}
@@ -744,6 +840,19 @@ function App() {
           </button>
         ) : null}
       </section>
+
+      <footer className="status-bar">
+        <span className={`status-bar__dot ${isProcessing ? "status-bar__dot--busy" : processingStatus === "Failed" ? "status-bar__dot--failed" : ""}`} aria-hidden="true" />
+        <span className="status-bar__text" title={processingDetail || processingStatus} role="status">
+          {isProcessing ? <><Spinner /> {processingDetail || processingStatus}</> : processingStatus === "Failed" ? "Last task failed" : "Ready"}
+        </span>
+        {isProcessing ? (
+          <span className="status-bar__progress" aria-hidden="true">
+            <span style={{ width: `${progressPercent}%` }} />
+          </span>
+        ) : null}
+        <span className="status-bar__meta">Results are temporary for 60 min. Export to keep them.</span>
+      </footer>
     </main>
   );
 }
@@ -898,6 +1007,7 @@ function ReportPanel({ report }: { report: AnalysisReport }) {
         <Metric label="Failed images" value={report.failedCount} />
         <Metric label="Data source" value={report.source ?? "Not prepared"} />
       </dl>
+      {report.figureGround ? <FigureGroundReport metrics={report.figureGround} /> : null}
       {segmentation ? (
         <>
           <h2>Segmentation</h2>
@@ -921,6 +1031,42 @@ function ReportPanel({ report }: { report: AnalysisReport }) {
         </>
       ) : null}
     </section>
+  );
+}
+
+function FigureGroundReport({ metrics }: { metrics: FigureGroundMetrics }) {
+  const hectares = metrics.siteAreaSqMeters / 10_000;
+  const format = (value: number | null, digits = 2) => (value === null ? "–" : value.toFixed(digits));
+  return (
+    <>
+      <h2>Solid / void</h2>
+      <div className="figure-ground-report">
+        <div
+          className="figure-ground-report__pie"
+          role="img"
+          aria-label={`${metrics.solidPercent}% solid, ${metrics.voidPercent}% void`}
+          style={{ "--solid": `${metrics.solidPercent}%` } as CSSProperties}
+        />
+        <ul className="figure-ground-report__legend">
+          <li><i className="is-solid" /> Solid (buildings) <b>{metrics.solidPercent.toFixed(1)}%</b></li>
+          <li><i className="is-void" /> Void (open space) <b>{metrics.voidPercent.toFixed(1)}%</b></li>
+        </ul>
+      </div>
+      <dl className="report-grid">
+        <Metric label="Site area" value={`${hectares.toFixed(2)} ha`} />
+        <Metric label="Buildings" value={`${metrics.buildingCount} (${metrics.buildingsPerHectare.toFixed(1)}/ha)`} />
+        <Metric label="Coverage GSI" value={format(metrics.gsi)} />
+        <Metric label="Floor space FSI" value={format(metrics.fsi)} />
+        <Metric label="Open space OSR" value={format(metrics.osr)} />
+        <Metric label="Avg storeys L" value={format(metrics.layers, 1)} />
+        <Metric label="Mean footprint" value={`${Math.round(metrics.meanFootprintSqMeters)} m²`} />
+        <Metric label="Storeys from OSM" value={`${Math.round(metrics.levelsKnownPercent)}% of buildings`} />
+      </dl>
+      <p className="panel-page__caption">
+        Buildings are cut at the site edge. GSI, FSI, OSR and L follow Spacematrix (Berghauser Pont &amp; Haupt 2010).
+        {metrics.levelsKnownPercent < 100 ? " Buildings without building:levels or height count as one storey, so FSI and L are a lower bound." : ""}
+      </p>
+    </>
   );
 }
 
@@ -1017,14 +1163,20 @@ function DownloadPanel({ resultLayers }: { resultLayers: UrbanSenseLayer[] }) {
 
 function AnalysisHome({
   onNavigate,
-  onSegmentationMetric
+  onSegmentationMetric,
+  onPerceptionMetric
 }: {
   onNavigate: (view: AnalysisView) => void;
   onSegmentationMetric: (metric: SegmentationMetric) => void;
+  onPerceptionMetric: (metric: PerceptionMetric) => void;
 }) {
   const openSegmentation = (metric: SegmentationMetric) => {
     onSegmentationMetric(metric);
     onNavigate("segmentation");
+  };
+  const openPerception = (metric: PerceptionMetric) => {
+    onPerceptionMetric(metric);
+    onNavigate("perception");
   };
   return (
     <div className="analysis-home">
@@ -1034,6 +1186,7 @@ function AnalysisHome({
         <ActionTile icon="leaf" label="Mapillary" onClick={() => onNavigate("mapillary")} />
         <ActionTile icon="pin" label="Karta View" onClick={() => onNavigate("kartaview")} />
         <ActionTile icon="map" label="Global Streetscapes" onClick={() => onNavigate("global_streetscape")} />
+        <ActionTile icon="folder" label="Photo Folder" onClick={() => onNavigate("photo_folder")} />
       </AnalysisSection>
       <AnalysisSection title="Generate">
         <ActionTile icon="road" label="Point Along Line" onClick={() => onNavigate("generate_points")} />
@@ -1047,12 +1200,12 @@ function AnalysisHome({
         <ActionTile icon="road" label="Road View Index" onClick={() => openSegmentation("rvi")} />
       </AnalysisSection>
       <AnalysisSection title="Perception" action={() => onNavigate("perception")}>
-        <ActionTile icon="shield" label="Safety" onClick={() => onNavigate("perception")} />
-        <ActionTile icon="coin" label="Wealthy" onClick={() => onNavigate("perception")} />
-        <ActionTile icon="smile" label="Lively" onClick={() => onNavigate("perception")} />
-        <ActionTile icon="spark" label="Beautiful" onClick={() => onNavigate("perception")} />
-        <ActionTile icon="meh" label="Boring" onClick={() => onNavigate("perception")} />
-        <ActionTile icon="sad" label="Depressing" onClick={() => onNavigate("perception")} />
+        <ActionTile icon="shield" label="Safety" onClick={() => openPerception("safety")} />
+        <ActionTile icon="coin" label="Wealthy" onClick={() => openPerception("wealthy")} />
+        <ActionTile icon="smile" label="Lively" onClick={() => openPerception("lively")} />
+        <ActionTile icon="spark" label="Beautiful" onClick={() => openPerception("beautiful")} />
+        <ActionTile icon="meh" label="Boring" onClick={() => openPerception("boring")} />
+        <ActionTile icon="sad" label="Depressing" onClick={() => openPerception("depressing")} />
       </AnalysisSection>
       <AnalysisSection title="Figure Ground">
         <ActionTile icon="panel" label="Solid Void" onClick={() => onNavigate("figure_ground")} />
@@ -1099,17 +1252,17 @@ function ProviderPanel({
   provider,
   apiKey,
   setApiKey,
+  rememberApiKey,
+  setRememberApiKey,
   query,
   setQuery,
+  osmSource,
+  setOsmSource,
   selectedLayerId,
   setSelectedLayerId,
   layers,
-  transform,
-  setTransform,
-  resolution,
-  setResolution,
-  fov,
-  setFov,
+  viewSettings,
+  setViewSettings,
   onRun,
   onBack
 }: {
@@ -1117,17 +1270,17 @@ function ProviderPanel({
   provider: ProviderId;
   apiKey?: string;
   setApiKey?: (apiKey: string) => void;
+  rememberApiKey?: boolean;
+  setRememberApiKey?: (remember: boolean) => void;
   query?: "building" | "street";
   setQuery?: (query: "building" | "street") => void;
+  osmSource?: OsmSource;
+  setOsmSource?: (source: OsmSource) => void;
   selectedLayerId: string;
   setSelectedLayerId: (layerId: string) => void;
   layers: UrbanSenseLayer[];
-  transform?: TransformMode;
-  setTransform?: (transform: TransformMode) => void;
-  resolution?: ResolutionMode;
-  setResolution?: (resolution: ResolutionMode) => void;
-  fov?: FovMode;
-  setFov?: (fov: FovMode) => void;
+  viewSettings?: ViewSettings;
+  setViewSettings?: (view: ViewSettings) => void;
   onRun: () => void;
   onBack: () => void;
 }) {
@@ -1144,67 +1297,49 @@ function ProviderPanel({
             </select>
           </label>
         ) : null}
+        {provider === "osm" ? (
+          <label className="field">
+            <span>Source</span>
+            <select value={osmSource} onChange={(event) => setOsmSource?.(event.target.value as OsmSource)}>
+              <option value="auto">Auto (Overpass, Geofabrik if it fails)</option>
+              <option value="overpass">Overpass API (online query)</option>
+              <option value="geofabrik">Geofabrik extract (downloads region once)</option>
+            </select>
+          </label>
+        ) : null}
         {provider === "mapillary" ? (
           <label className="field">
-            <span>Mapillary API</span>
-            <input value={apiKey} onChange={(event) => setApiKey?.(event.target.value)} />
+            <span>Mapillary access token</span>
+            <input
+              type="password"
+              autoComplete="off"
+              value={apiKey}
+              onChange={(event) => {
+                setApiKey?.(event.target.value);
+                if (rememberApiKey) void window.urbansenseDesktop?.setSecret("mapillary_api_key", event.target.value);
+              }}
+            />
+          </label>
+        ) : null}
+        {provider === "mapillary" && window.urbansenseDesktop ? (
+          <label className="check-field">
+            <input type="checkbox" checked={rememberApiKey ?? false} onChange={(event) => setRememberApiKey?.(event.target.checked)} />
+            <span>Remember on this computer (encrypted by the OS keychain)</span>
           </label>
         ) : null}
         <LayerSelect layers={layers} selectedLayerId={selectedLayerId} setSelectedLayerId={setSelectedLayerId} />
-        {provider !== "osm" ? (
-          <>
-            <fieldset className="choice-field">
-              <legend>Transformation</legend>
-              <div className="choice-field__row">
-                {transformOptions.map((option) => (
-                  <button
-                    className="choice-tile"
-                    type="button"
-                    aria-pressed={transform === option.value}
-                    key={option.value}
-                    onClick={() => setTransform?.(option.value)}
-                  >
-                    <Icon name={option.icon} />
-                    <span>{option.label}</span>
-                  </button>
-                ))}
-              </div>
-            </fieldset>
-            <fieldset className="parameter-field">
-              <legend>Resolution</legend>
-              <div>
-                {resolutionOptions.map((option) => (
-                  <button
-                    type="button"
-                    aria-pressed={resolution === option.value}
-                    key={option.value}
-                    onClick={() => setResolution?.(option.value)}
-                    title={option.detail}
-                  >
-                    <strong>{option.label}</strong>
-                    <span>{option.detail}</span>
-                  </button>
-                ))}
-              </div>
-            </fieldset>
-            <fieldset className="parameter-field parameter-field--compact">
-              <legend>Field of View</legend>
-              <div>
-                {fovOptions.map((option) => (
-                  <button
-                    type="button"
-                    aria-pressed={fov === option.value}
-                    key={option.value}
-                    onClick={() => setFov?.(option.value)}
-                    title={option.label}
-                  >
-                    <strong>{option.detail}</strong>
-                    <span>{option.label}</span>
-                  </button>
-                ))}
-              </div>
-            </fieldset>
-          </>
+        {provider === "google_streetview" && viewSettings && setViewSettings ? (
+          <ViewPicker
+            view={viewSettings}
+            onChange={setViewSettings}
+            pointCount={(() => {
+              const layer = layers.find((item) => item.id === selectedLayerId) ?? layers[0];
+              return layer?.geojson?.type === "FeatureCollection" ? layer.geojson.features.length : 0;
+            })()}
+          />
+        ) : null}
+        {provider === "mapillary" || provider === "kartaview" ? (
+          <p className="field-note">Photos are kept as the contributor took them, so results are limited indexes (single views). View settings apply to Google Street View, which downloads full panoramas.</p>
         ) : null}
         <button className="button" type="button" disabled={!layers.length} onClick={onRun}>
           {provider === "osm" ? "Download" : "Run"}
@@ -1212,6 +1347,18 @@ function ProviderPanel({
       </div>
     </div>
   );
+}
+
+const SPINNER_FRAMES = ["|", "/", "-", "\\"];
+
+// Terminal-style spinner so a long step still looks alive between progress updates.
+function Spinner() {
+  const [frame, setFrame] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => setFrame((current) => (current + 1) % SPINNER_FRAMES.length), 120);
+    return () => window.clearInterval(timer);
+  }, []);
+  return <span className="spinner" aria-hidden="true">{SPINNER_FRAMES[frame]}</span>;
 }
 
 function DetailHeader({ title, onBack }: { title: string; onBack: () => void }) {
@@ -1225,6 +1372,103 @@ function DetailHeader({ title, onBack }: { title: string; onBack: () => void }) 
       <button className="breadcrumb__close" type="button" aria-label="Close analysis detail" onClick={onBack}>
         <Icon name="close" />
       </button>
+    </div>
+  );
+}
+
+type PhotoFolderState = {
+  jobId: string;
+  layerId: string;
+  folder: string;
+  count: number;
+  rows: Record<string, Record<string, unknown>>;
+};
+
+const PHOTO_COLUMNS = ["gvi", "bvi", "svi", "rvi", "safety", "lively", "wealthy", "beautiful", "boring", "depressing"];
+
+function PhotoFolderPanel({
+  state,
+  busy,
+  onLoad,
+  onAnalyze,
+  onBack
+}: {
+  state: PhotoFolderState | null;
+  busy: boolean;
+  onLoad: (path: string, recursive: boolean) => void;
+  onAnalyze: (kind: "segmentation" | "perception") => void;
+  onBack: () => void;
+}) {
+  const [path, setPath] = useState(state?.folder ?? "");
+  const [recursive, setRecursive] = useState(false);
+  const rows = state ? Object.entries(state.rows).sort(([a], [b]) => a.localeCompare(b)) : [];
+  const columns = PHOTO_COLUMNS.filter((column) => rows.some(([, row]) => typeof row[column] === "number"));
+
+  async function pickFolder() {
+    const picked = await window.urbansenseDesktop?.pickFolder();
+    if (picked) setPath(picked);
+  }
+
+  function exportCsv() {
+    const header = ["file_name", ...columns];
+    const lines = rows.map(([, row]) => header.map((column) => csvEscape(row[column] ?? "")).join(","));
+    downloadTextFile("urbansense-photo-folder.csv", [header.join(","), ...lines].join("\n"), "text/csv");
+  }
+
+  return (
+    <div className="analysis-detail">
+      <DetailHeader title="Photo Folder" onBack={onBack} />
+      <p className="panel-note">Analyse your own street photos. No coordinates needed; results appear as a table instead of on the map.</p>
+      <div className="form-stack">
+        <label className="field">
+          <span>Folder</span>
+          <div className="field__inline">
+            <input value={path} placeholder="/path/to/photos" onChange={(event) => setPath(event.target.value)} />
+            {window.urbansenseDesktop ? (
+              <button className="button button--secondary" type="button" onClick={() => void pickFolder()}>Browse</button>
+            ) : null}
+          </div>
+        </label>
+        <label className="check-field">
+          <input type="checkbox" checked={recursive} onChange={(event) => setRecursive(event.target.checked)} />
+          <span>Include subfolders</span>
+        </label>
+        <button className="button" type="button" disabled={!path || busy} onClick={() => onLoad(path, recursive)}>Load photos</button>
+      </div>
+      {state ? (
+        <>
+          <p className="panel-note">{state.count} photos loaded.</p>
+          <div className="button-row">
+            <button className="button button--secondary" type="button" disabled={busy} onClick={() => onAnalyze("segmentation")}>Run segmentation</button>
+            <button className="button button--secondary" type="button" disabled={busy} onClick={() => onAnalyze("perception")}>Run perception</button>
+          </div>
+          {rows.length ? (
+            <>
+              <div className="photo-table" role="region" aria-label="Photo results" tabIndex={0}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Photo</th>
+                      {columns.map((column) => <th key={column}>{column.toUpperCase()}</th>)}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map(([sampleId, row]) => (
+                      <tr key={sampleId}>
+                        <td title={String(row.file_name ?? sampleId)}>{String(row.file_name ?? sampleId)}</td>
+                        {columns.map((column) => (
+                          <td key={column}>{typeof row[column] === "number" ? (row[column] as number).toFixed(column.endsWith("vi") ? 3 : 2) : ""}</td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <button className="button" type="button" onClick={exportCsv}>Export CSV</button>
+            </>
+          ) : null}
+        </>
+      ) : null}
     </div>
   );
 }
@@ -1348,6 +1592,8 @@ function AnalysisRunPanel({
   setSelectedLayerId,
   segmentationMetric,
   setSegmentationMetric,
+  perceptionMetric,
+  setPerceptionMetric,
   onRun,
   onBack
 }: {
@@ -1358,6 +1604,8 @@ function AnalysisRunPanel({
   setSelectedLayerId: (layerId: string) => void;
   segmentationMetric?: SegmentationMetric;
   setSegmentationMetric?: (metric: SegmentationMetric) => void;
+  perceptionMetric?: PerceptionMetric;
+  setPerceptionMetric?: (metric: PerceptionMetric) => void;
   onRun: () => void;
   onBack: () => void;
 }) {
@@ -1377,7 +1625,18 @@ function AnalysisRunPanel({
             </select>
           </label>
         ) : null}
+        {perceptionMetric && setPerceptionMetric ? (
+          <label className="field">
+            <span>Show on map</span>
+            <select value={perceptionMetric} onChange={(event) => setPerceptionMetric(event.target.value as PerceptionMetric)}>
+              {perceptionOptions.map((option) => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </select>
+          </label>
+        ) : null}
         <button className="button" type="button" disabled={!layers.length} onClick={onRun}>Run</button>
+        {perceptionMetric ? <p className="panel-page__caption">All six dimensions are scored in one run (1 = low, 9 = high).</p> : null}
         {!layers.length ? <p className="panel-page__caption">Prepare a temporary street-view imagery layer first.</p> : null}
       </div>
     </div>
@@ -1521,6 +1780,8 @@ function iconPath(name: IconName) {
       return <><path d="M12 3v12" /><path d="m7 10 5 5 5-5" /><path d="M5 21h14" /></>;
     case "panel":
       return <><rect x="4" y="4" width="16" height="16" rx="3.2" /><path d="M10 4v16" /></>;
+    case "folder":
+      return <path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5Z" />;
     case "plus":
       return <><path d="M12 5v14" /><path d="M5 12h14" /></>;
     case "eye":
@@ -1628,7 +1889,7 @@ type LayerGeometryKind = "point" | "line" | "polygon";
 function layerLegend(layer: UrbanSenseLayer): { kind: LayerGeometryKind; color: string; fill: string } {
   const kind = layerGeometryKind(layer);
   if (layer.type === "boundary") {
-    return { kind: "polygon", color: "#0080ff", fill: "#dff3ff" };
+    return { kind: "polygon", color: "#1b1e1d", fill: "transparent" };
   }
   if (layer.type === "street_imagery") {
     return { kind: "point", color: "#ff2b2b", fill: "#ff2b2b" };
@@ -2000,6 +2261,7 @@ function generatePointsAlongLines(collection: FeatureCollection, spacingMeters: 
             source_layer: feature.properties?.name ?? feature.properties?.id ?? "line",
             distance_m: Math.round(distance * 1000),
             spacing_m: spacingMeters,
+            road_bearing: Math.round(lineBearing(line, cumulative, distance) * 10) / 10,
             status: "TEMP"
           }
         });
@@ -2016,6 +2278,17 @@ function cumulativeDistances(line: number[][]): number[] {
     distances.push(distances[index - 1] + haversineKm(line[index - 1], line[index]));
   }
   return distances;
+}
+
+// Compass bearing (0 = north, clockwise) of the line segment at this distance; Street View uses it to look left/right of the road.
+function lineBearing(line: number[][], cumulative: number[], distanceKm: number): number {
+  let index = cumulative.findIndex((value) => value >= distanceKm);
+  index = Math.min(Math.max(index, 1), line.length - 1);
+  const [lon1, lat1] = line[index - 1].map(toRadians);
+  const [lon2, lat2] = line[index].map(toRadians);
+  const y = Math.sin(lon2 - lon1) * Math.cos(lat2);
+  const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(lon2 - lon1);
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
 }
 
 function interpolateLine(line: number[][], cumulative: number[], distanceKm: number): number[] | null {
@@ -2125,21 +2398,25 @@ function numberProperty(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? Math.max(0, value) : 0;
 }
 
+function perceptionLabel(metric: PerceptionMetric): string {
+  return perceptionOptions.find((option) => option.value === metric)?.label ?? metric;
+}
+
+// Perception scores are 1-9 (weighted over five Place Pulse classes).
 function normalizePerceptionScore(value?: number): number {
   if (typeof value !== "number" || !Number.isFinite(value)) {
     return 0;
   }
-  const scale = value > 1 ? 10 : 1;
-  return Math.max(0, Math.min(1, value / scale));
+  return Math.max(0, Math.min(1, (value - 1) / 8));
 }
 
 function segmentationReportMetrics(summary: SegmentationSummary): ReportMetric[] {
   return [
-    { key: "gvi", label: "Green", value: summary.mean_gvi, colors: ["#006f6a", "#b6fff2"] },
-    { key: "svi", label: "Sky", value: summary.mean_svi, colors: ["#0a4c8f", "#bfe9ff"] },
-    { key: "bvi", label: "Building", value: summary.mean_bvi, colors: ["#9b6a00", "#fff2a8"] },
-    { key: "rvi", label: "Road", value: summary.mean_rvi, colors: ["#3d4548", "#eeeeee"] },
-    { key: "other", label: "Other", value: summary.mean_other, colors: ["#7b5b9f", "#dbc9f3"] }
+    { key: "gvi", label: "Green", value: summary.mean_gvi, colors: ["#4c8c55", "#a9cdae"] },
+    { key: "svi", label: "Sky", value: summary.mean_svi, colors: ["#6ea6cf", "#bcd7ea"] },
+    { key: "bvi", label: "Building", value: summary.mean_bvi, colors: ["#a0715a", "#d6bcae"] },
+    { key: "rvi", label: "Road", value: summary.mean_rvi, colors: ["#7c7f86", "#c3c5c9"] },
+    { key: "other", label: "Other", value: summary.mean_other, colors: ["#b4b4ad", "#e2e2dd"] }
   ];
 }
 
@@ -2171,13 +2448,12 @@ function densityPolyline(values: number[]): string {
     .join(" ");
 }
 
-function segmentationLabel(metric: SegmentationMetric): string {
-  return {
-    gvi: "Green View Index",
-    bvi: "Building View Index",
-    svi: "Sky View Index",
-    rvi: "Road View Index"
-  }[metric];
+// Biljecki et al. (2023): fisheye to the zenith gives View Factors, single views give limited indexes.
+function segmentationLabel(metric: SegmentationMetric, metricType?: string): string {
+  const subject = { gvi: "Green", bvi: "Building", svi: "Sky", rvi: "Road" }[metric];
+  if (metricType === "view_factor") return `${subject} View Factor`;
+  if (metricType === "limited_index") return `Limited ${subject} View Index`;
+  return `${subject} View Index`;
 }
 
 function providerLabel(provider: ProviderId): string {

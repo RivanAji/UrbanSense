@@ -1,0 +1,21 @@
+20 images from /Users/rivanaji/Documents/Code/UrbanSense/output_gsv/raw
+
+Segmentation: ONNX INT8 SegFormer-B2 vs SegFormer-B2 torch fp32
+  gvi                          mean abs diff 0.0165   pearson r 0.994
+  bvi                          mean abs diff 0.0106   pearson r 0.993
+  svi                          mean abs diff 0.0119   pearson r 0.989
+  rvi                          mean abs diff 0.0118   pearson r 0.980
+
+Segmentation: ONNX INT8 SegFormer-B2 vs Mask2Former (prototype)
+  gvi                          mean abs diff 0.0098   pearson r 0.991
+  bvi                          mean abs diff 0.0150   pearson r 0.992
+  svi                          mean abs diff 0.0094   pearson r 0.991
+  rvi                          mean abs diff 0.0246   pearson r 0.916
+
+Perception: ONNX INT8 vs ZenSVI torch fp32 (score scale 1-9)
+  safety                       mean abs diff 0.1805   pearson r 0.947
+  lively                       mean abs diff 0.2285   pearson r 0.950
+  wealthy                      mean abs diff 0.1422   pearson r 0.951
+  beautiful                    mean abs diff 0.2313   pearson r 0.955
+  boring                       mean abs diff 0.2326   pearson r 0.940
+  depressing                   mean abs diff 0.2840   pearson r 0.894

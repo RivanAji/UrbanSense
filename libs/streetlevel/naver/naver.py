@@ -1,18 +1,22 @@
+import itertools
 import math
-from datetime import datetime
-from io import BytesIO
 from typing import Optional, List, Union, Tuple
 
 import numpy as np
 from aiohttp import ClientSession
 from PIL import Image
+from google.protobuf.message import DecodeError
 from requests import Session
 
 from . import api
-from .panorama import NaverPanorama, PanoramaType, Overlay, Neighbors
-from ..dataclasses import Tile
+from .model import Model
+from .panorama import NaverPanorama, Neighbors
+from .parse import parse_panorama, parse_nearby, parse_historical, parse_neighbors
+from ..dataclasses import Tile, Size
+from ..exif import save_with_metadata, OutputMetadata
 from ..util import download_tiles, CubemapStitchingMethod, stitch_cubemap_faces, download_tiles_async, \
-    save_cubemap_panorama, get_image, get_image_async
+    save_cubemap_panorama, get_image, get_image_async, stitch_cubemap_face, get_equirectangular_panorama, \
+    get_equirectangular_panorama_async
 
 
 def find_panorama_by_id(panoid: str, language: str = "en",
@@ -21,9 +25,12 @@ def find_panorama_by_id(panoid: str, language: str = "en",
     """
     Fetches metadata of a specific panorama.
 
+    Note that ``panorama_type``, ``pitch`` and ``roll`` will be wrong if this is a 3D panorama because
+    Naver has yet to update this endpoint.
+
     :param panoid: The pano ID.
-    :param language: *(optional)* Language of ``description`` and ``title`` fields; accepted values are ``ko`` (Korean)
-        and ``en`` (English).
+    :param language: *(optional)* Language of ``description`` and ``title`` fields; accepted values are
+        ``ko`` (Korean), ``en`` (English), ``ja`` (Japanese) and ``zh`` (Simplified Chinese).
     :param neighbors: *(optional)* Whether an additional network request is made to fetch nearby panoramas.
         Defaults to True.
     :param historical: *(optional)* Whether an additional network request is made to fetch metadata of
@@ -38,7 +45,7 @@ def find_panorama_by_id(panoid: str, language: str = "en",
     if "errors" in response:
         return None
 
-    pano = _parse_panorama(response)
+    pano = parse_panorama(response)
     if neighbors:
         pano.neighbors = get_neighbors(pano.id, session=session)
     if historical:
@@ -55,7 +62,7 @@ async def find_panorama_by_id_async(panoid: str, session: ClientSession, languag
     if "errors" in response:
         return None
 
-    pano = _parse_panorama(response)
+    pano = parse_panorama(response)
     if neighbors:
         pano.neighbors = await get_neighbors_async(pano.id, session)
     if historical:
@@ -88,7 +95,7 @@ def find_panorama(lat: float, lon: float, neighbors: bool = True, historical: bo
     if "error" in response or len(response["features"]) == 0:
         return None
 
-    pano = _parse_nearby(response)
+    pano = parse_nearby(response)
     if neighbors:
         pano.neighbors = get_neighbors(pano.id, session=session)
     if historical:
@@ -105,7 +112,7 @@ async def find_panorama_async(lat: float, lon: float, session: ClientSession, ne
     if "error" in response or len(response["features"]) == 0:
         return None
 
-    pano = _parse_nearby(response)
+    pano = parse_nearby(response)
     if neighbors:
         pano.neighbors = await get_neighbors_async(pano.id, session)
     if historical:
@@ -130,7 +137,7 @@ def get_historical(panoid: str, session: Session = None) -> List[NaverPanorama]:
     if "errors" in response:
         return []
 
-    return _parse_historical(response, panoid)
+    return parse_historical(response, panoid)
 
 
 async def get_historical_async(panoid: str, session: ClientSession) -> List[NaverPanorama]:
@@ -139,7 +146,7 @@ async def get_historical_async(panoid: str, session: ClientSession) -> List[Nave
     if "errors" in response:
         return []
 
-    return _parse_historical(response, panoid)
+    return parse_historical(response, panoid)
 
 
 def get_neighbors(panoid: str, session: Session = None) -> Neighbors:
@@ -155,7 +162,7 @@ def get_neighbors(panoid: str, session: Session = None) -> Neighbors:
     if "errors" in response:
         return Neighbors([], [])
 
-    return _parse_neighbors(response, panoid)
+    return parse_neighbors(response, panoid)
 
 
 async def get_neighbors_async(panoid: str, session: ClientSession) -> Neighbors:
@@ -164,10 +171,10 @@ async def get_neighbors_async(panoid: str, session: ClientSession) -> Neighbors:
     if "errors" in response:
         return Neighbors([], [])
 
-    return _parse_neighbors(response, panoid)
+    return parse_neighbors(response, panoid)
 
 
-def get_panorama(pano: NaverPanorama, zoom: int = 2,
+def get_panorama(pano: NaverPanorama, zoom: int = 2, equirect=False,
                  stitching_method: CubemapStitchingMethod = CubemapStitchingMethod.ROW) \
         -> Union[List[Image.Image], Image.Image]:
     """
@@ -176,41 +183,63 @@ def get_panorama(pano: NaverPanorama, zoom: int = 2,
     :param pano: The panorama.
     :param zoom: *(optional)* Image size; 0 is lowest, 2 is highest. Defaults to 2. If 2 is unavailable, 1 will be
         downloaded instead.
+    :param equirect: *(optional)* Whether the panorama should be downloaded in equirectangular projection instead of
+        a cubemap. Only available for 3D imagery. Defaults to False.
     :param stitching_method: *(optional)* Whether and how the faces of the cubemap are stitched into one
-        image. Defaults to ``ROW``.
-    :return: A PIL image or a list of six PIL images depending on ``stitching_method``.
+        image when downloading as cubemap. Defaults to ``ROW``.
+    :return: A PIL image or a list of six PIL images depending on ``equirect`` and ``stitching_method``.
     """
     zoom = _validate_zoom(pano, zoom)
-    if zoom == 0:
-        return _get_zoom_0(pano, stitching_method)
-    face_tiles, cols, rows = _generate_tile_list(pano.id, zoom)
-    tile_images = _download_tiles(face_tiles)
-    return _stitch_panorama(tile_images, cols, rows, stitching_method=stitching_method)
+    if equirect:
+        if not pano.has_equirect:
+            raise ValueError("This panorama cannot be downloaded in equirectangular projection.")
+        cols = 4 * int(math.pow(2, zoom))
+        rows = 2 * int(math.pow(2, zoom))
+        return get_equirectangular_panorama(
+            pano.tile_size.x * cols, pano.tile_size.y * rows,
+            pano.tile_size, _generate_tile_list_equirect(pano, zoom))
+    else:
+        if zoom == 0:
+            return _get_zoom_0_cubemap(pano, stitching_method)
+        face_tiles, cols, rows = _generate_tile_list_cubemap(pano.id, zoom)
+        tile_images = _download_tiles(face_tiles)
+        return _stitch_panorama(tile_images, cols, rows, stitching_method=stitching_method)
 
 
-async def get_panorama_async(pano: NaverPanorama, session: ClientSession, zoom: int = 2,
+async def get_panorama_async(pano: NaverPanorama, session: ClientSession, zoom: int = 2, equirect=False,
                              stitching_method: CubemapStitchingMethod = CubemapStitchingMethod.ROW) \
         -> Union[List[Image.Image], Image.Image]:
     zoom = _validate_zoom(pano, zoom)
-    if zoom == 0:
-        return await _get_zoom_0_async(pano, session, stitching_method)
-    face_tiles, cols, rows = _generate_tile_list(pano.id, zoom)
-    tile_images = await _download_tiles_async(face_tiles, session)
-    return _stitch_panorama(tile_images, cols, rows, stitching_method=stitching_method)
+    if equirect:
+        if not pano.has_equirect:
+            raise ValueError("This panorama cannot be downloaded in equirectangular projection.")
+        cols = 4 * int(math.pow(2, zoom))
+        rows = 2 * int(math.pow(2, zoom))
+        return await get_equirectangular_panorama_async(
+            512 * cols, 512 * rows, Size(512, 512),
+            _generate_tile_list_equirect(pano, zoom), session)
+    else:
+        if zoom == 0:
+            return await _get_zoom_0_cubemap_async(pano, session, stitching_method)
+        face_tiles, cols, rows = _generate_tile_list_cubemap(pano.id, zoom)
+        tile_images = await _download_tiles_async(face_tiles, session)
+        return _stitch_panorama(tile_images, cols, rows, stitching_method=stitching_method)
 
 
-def download_panorama(pano: NaverPanorama, path: str, zoom: int = 2,
+def download_panorama(pano: NaverPanorama, path: str, zoom: int = 2, equirect=False,
                       stitching_method: CubemapStitchingMethod = CubemapStitchingMethod.ROW,
                       pil_args: dict = None) -> None:
     """
-    Downloads a panorama to a file.
+    Downloads a panorama to a file. If the chosen format is JPEG, Exif and XMP GPano metadata are included.
 
     :param pano: The panorama.
     :param path: Output path.
     :param zoom: *(optional)* Image size; 0 is lowest, 2 is highest. Defaults to 2. If 2 is unavailable, 1 will be
         downloaded instead.
+    :param equirect: *(optional)* Whether the panorama should be downloaded in equirectangular projection instead of
+        a cubemap. Only available for 3D imagery. Defaults to False.
     :param stitching_method: *(optional)* Whether and how the faces of the cubemap are stitched into one
-        image. Defaults to ``ROW``.
+        image when downloading as cubemap. Defaults to ``ROW``.
     :param pil_args: *(optional)* Additional arguments for PIL's
         `Image.save <https://pillow.readthedocs.io/en/stable/reference/Image.html#PIL.Image.Image.save>`_
         method, e.g. ``{"quality":100}``. Defaults to ``{}``.
@@ -218,23 +247,48 @@ def download_panorama(pano: NaverPanorama, path: str, zoom: int = 2,
     if pil_args is None:
         pil_args = {}
 
-    output = get_panorama(pano, zoom=zoom, stitching_method=stitching_method)
-    save_cubemap_panorama(output, path, stitching_method != CubemapStitchingMethod.NONE, pil_args)
+    image = get_panorama(pano, zoom=zoom, equirect=equirect,
+                         stitching_method=stitching_method)
+    if equirect:
+        save_with_metadata(image, path, pil_args, _build_output_metadata_object(pano, image))
+    else:
+        save_cubemap_panorama(image, path, pil_args)
 
 
-async def download_panorama_async(pano: NaverPanorama, path: str, session: ClientSession, zoom: int = 2,
+async def download_panorama_async(pano: NaverPanorama, path: str, session: ClientSession, zoom: int = 2, equirect=False,
                                   stitching_method: CubemapStitchingMethod = CubemapStitchingMethod.ROW,
                                   pil_args: dict = None) -> None:
     if pil_args is None:
         pil_args = {}
 
-    output = await get_panorama_async(pano, session, zoom=zoom, stitching_method=stitching_method)
-    save_cubemap_panorama(output, path, stitching_method != CubemapStitchingMethod.NONE, pil_args)
+    image = await get_panorama_async(pano, session, zoom=zoom, equirect=equirect,
+                                     stitching_method=stitching_method)
+    if equirect:
+        save_with_metadata(image, path, pil_args, _build_output_metadata_object(pano, image))
+    else:
+        save_cubemap_panorama(image, path, pil_args)
+
+
+def _build_output_metadata_object(pano: NaverPanorama, image: Image.Image) -> OutputMetadata:
+    return OutputMetadata(
+        width=image.width,
+        height=image.height,
+        panoid=pano.id,
+        lat=pano.lat,
+        lon=pano.lon,
+        creator="Naver",
+        is_equirectangular=True,
+        altitude=pano.altitude,
+        date=pano.date,
+        heading=math.pi - pano.heading if pano.heading else None,
+        pitch=pano.pitch,
+        roll=pano.roll,
+    )
 
 
 def get_depth(panoid: str, session: Session = None) -> np.ndarray:
     """
-    Fetches the depth map of a panorama.
+    Fetches the legacy depth map of a panorama.
 
     :param panoid: The pano ID.
     :param session: *(optional)* A requests session.
@@ -249,6 +303,34 @@ async def get_depth_async(panoid: str, session: ClientSession) -> np.ndarray:
     return _parse_depth(depth_json)
 
 
+def get_model(panoid: str, session: Session = None) -> Optional[Model]:
+    """
+    Fetches the 3D model of the panorama. Only available if the panorama type is ``MESH_EQUIRECT``.
+
+    :param panoid: The pano ID.
+    :param session: *(optional)* A requests session.
+    :return: The vertices and faces of the model, or None if this panorama does not have a 3D model.
+    """
+    try:
+        pb_mesh = api.get_mesh(panoid, session)
+    except DecodeError:
+        return None
+    return Model(
+        np.reshape(pb_mesh.vertices, (len(pb_mesh.vertices)//3,3)),
+        np.reshape(pb_mesh.faces, (len(pb_mesh.faces)//3,3))
+    )
+
+
+async def get_model_async(panoid: str, session: ClientSession):
+    try:
+        pb_mesh = await api.get_mesh_async(panoid, session)
+    except DecodeError:
+        return None
+    return Model(
+        np.reshape(pb_mesh.vertices, (len(pb_mesh.vertices)//3,3)),
+        np.reshape(pb_mesh.faces, (len(pb_mesh.faces)//3,3))
+    )
+
 def _parse_depth(depth_json: dict) -> np.ndarray:
     depth = [float(n) for n in depth_json["depthmap"].split(",")]
     depth_faces = []
@@ -258,22 +340,23 @@ def _parse_depth(depth_json: dict) -> np.ndarray:
     return np.array(depth_faces)
 
 
-def _get_zoom_0(pano: NaverPanorama, stitching_method: CubemapStitchingMethod) -> Image.Image:
+def _get_zoom_0_cubemap(pano: NaverPanorama,
+                        stitching_method: CubemapStitchingMethod) -> Union[List[Image.Image], Image.Image]:
     FACE_SIZE = 256
     image = get_image(f"https://panorama.pstatic.net/image/{pano.id}/512/P")
     faces = [image.crop((i*FACE_SIZE, 0, (i+1)*FACE_SIZE, FACE_SIZE)) for i in [1, 2, 3, 0, 5, 4]]
     return stitch_cubemap_faces(faces, FACE_SIZE, stitching_method)
 
 
-async def _get_zoom_0_async(pano: NaverPanorama, session: ClientSession,
-                            stitching_method: CubemapStitchingMethod) -> Image.Image:
+async def _get_zoom_0_cubemap_async(pano: NaverPanorama, session: ClientSession,
+                                    stitching_method: CubemapStitchingMethod) -> Union[List[Image.Image], Image.Image]:
     FACE_SIZE = 256
     image = await get_image_async(f"https://panorama.pstatic.net/image/{pano.id}/512/P", session)
     faces = [image.crop((i*FACE_SIZE, 0, (i+1)*FACE_SIZE, FACE_SIZE)) for i in [1, 2, 3, 0, 5, 4]]
     return stitch_cubemap_faces(faces, FACE_SIZE, stitching_method)
 
 
-def _validate_zoom(pano, zoom):
+def _validate_zoom(pano: NaverPanorama, zoom: int) -> int:
     if not pano.max_zoom:
         if zoom > 1:
             raise ValueError("max_zoom is None; please call find_panorama_by_id to fetch this info")
@@ -283,7 +366,7 @@ def _validate_zoom(pano, zoom):
         return max(0, min(zoom, pano.max_zoom))
 
 
-def _generate_tile_list(panoid: str, zoom: int) -> Tuple[List[List[Tile]], int, int]:
+def _generate_tile_list_cubemap(panoid: str, zoom: int) -> Tuple[List[List[Tile]], int, int]:
     if not (zoom == 1 or zoom == 2):
         raise ValueError("Unsupported zoom level")
 
@@ -303,6 +386,20 @@ def _generate_tile_list(panoid: str, zoom: int) -> Tuple[List[List[Tile]], int, 
     return tiles, cols, rows
 
 
+def _generate_tile_list_equirect(pano: NaverPanorama, zoom: int) -> List[Tile]:
+    """
+    Generates a list of a panorama's tiles and the URLs pointing to them.
+    """
+    cols = 4 * int(math.pow(2, zoom))
+    rows = 2 * int(math.pow(2, zoom))
+
+    IMAGE_URL = "https://panorama.pstatic.net/imageV3/{0:}/{3:}/{1:}/{2:}"
+
+    coords = list(itertools.product(range(cols), range(rows)))
+    tiles = [Tile(x, y, IMAGE_URL.format(pano.id, x+1, y+1, zoom)) for x, y in coords]
+    return tiles
+
+
 def _download_tiles(face_tiles: List[List[Tile]]) -> List[dict]:
     faces = []
     for face in face_tiles:
@@ -319,83 +416,8 @@ async def _download_tiles_async(face_tiles: List[List[Tile]], session: ClientSes
 
 def _stitch_panorama(tile_images: List[dict], cols: int, rows: int,
                      stitching_method: CubemapStitchingMethod) -> Union[List[Image.Image], Image.Image]:
-    TILE_SIZE = 512
     stitched_faces = []
     for tiles in tile_images:
-        face = Image.new("RGB", (cols * TILE_SIZE, rows * TILE_SIZE))
-        for row_idx in range(0, rows):
-            for col_idx in range(0, cols):
-                tile = Image.open(BytesIO(tiles[(col_idx, row_idx)]))
-                face.paste(im=tile,
-                           box=(col_idx * TILE_SIZE, row_idx * TILE_SIZE))
-                del tile
-        stitched_faces.append(face)
-
+        stitched_face = stitch_cubemap_face(tiles, 512, cols, rows)
+        stitched_faces.append(stitched_face)
     return stitch_cubemap_faces(stitched_faces, stitched_faces[0].size[0], stitching_method)
-
-
-def _parse_neighbors(response: dict, parent_id: str) -> Neighbors:
-    street = _parse_neighbor_section(response, "street", parent_id)
-    other = _parse_neighbor_section(response, "air", parent_id)
-    return Neighbors(street, other)
-
-
-def _parse_neighbor_section(response: dict, section: str, parent_id: str) -> List[NaverPanorama]:
-    if section in response["around"]["panoramas"]:
-        return [NaverPanorama(
-            id=pano[0],
-            lat=pano[2],
-            lon=pano[1]
-        ) for pano in response["around"]["panoramas"][section][1:]
-            if pano[0] != parent_id]
-    else:
-        return []
-
-
-def _parse_historical(response: dict, parent_id: str) -> List[NaverPanorama]:
-    panos = response["timeline"]["panoramas"][1:]
-    return [NaverPanorama(
-        id=pano[0],
-        lat=pano[2],
-        lon=pano[1],
-        date=datetime.strptime(pano[3], "%Y-%m-%d %H:%M:%S.0")
-    ) for pano in panos if pano[0] != parent_id]
-
-
-def _parse_nearby(response: dict) -> NaverPanorama:
-    feature = response["features"][0]
-    return NaverPanorama(
-        id=feature["properties"]["id"],
-        lat=feature["geometry"]["coordinates"][1],
-        lon=feature["geometry"]["coordinates"][0],
-        heading=math.radians(feature["properties"]["camera_angle"][1]),
-        date=_parse_date(feature["properties"]["photodate"]),
-        description=feature["properties"]["description"],
-        title=feature["properties"]["title"],
-    )
-
-
-def _parse_date(date_str: str) -> datetime:
-    return datetime.strptime(date_str, "%Y-%m-%d %H:%M:%S")
-
-
-def _parse_panorama(response: dict) -> NaverPanorama:
-    basic = response["basic"]
-    pano = NaverPanorama(
-        id=basic["id"],
-        lat=basic["latitude"],
-        lon=basic["longitude"],
-        heading=math.radians(basic["camera_angle"][1]),
-        max_zoom=int(basic["image"]["segment"]) // 2,
-        timeline_id=basic["timeline_id"],
-        date=_parse_date(basic["photodate"]),
-        is_latest=basic["latest"],
-        description=basic["description"],
-        title=basic["title"],
-        panorama_type=PanoramaType(int(basic["dtl_type"]))
-    )
-    if len(basic["image"]["overlays"]) > 1:
-        pano.overlay = Overlay(
-            "https://panorama.map.naver.com" + basic["image"]["overlays"][1][0],
-            "https://panorama.map.naver.com" + basic["image"]["overlays"][1][1])
-    return pano

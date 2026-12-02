@@ -12,7 +12,16 @@ const figureGroundMetrics = {
   buildingCount: 12,
   footprintAreaSqMeters: 75_000,
   solidPercent: 15,
-  voidPercent: 85
+  voidPercent: 85,
+  siteAreaSqMeters: 500_000,
+  grossFloorAreaSqMeters: 150_000,
+  gsi: 0.15,
+  fsi: 0.3,
+  osr: 2.83,
+  layers: 2,
+  buildingsPerHectare: 0.24,
+  meanFootprintSqMeters: 6250,
+  levelsKnownPercent: 50
 };
 
 describe("AnalysisPanel", () => {

@@ -1,5 +1,5 @@
 {
-  "name": "urban-explorer-prototype",
+  "name": "urbansense",
   "private": true,
   "version": "0.1.0",
   "type": "module",
@@ -10,33 +10,85 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
-    "lint": "eslint ."
-  },
-  "dependencies": {
-    "@turf/turf": "^7.2.0",
-    "geist": "^1.7.0",
-    "maplibre-gl": "^5.24.0",
-    "react": "^19.1.1",
-    "react-dom": "^19.1.1"
+    "lint": "eslint .",
+    "build:desktop-web": "tsc && vite build --base ./",
+    "build:sidecar": "cd backend && pyinstaller --noconfirm urbansense-core.spec",
+    "desktop": "npm run build:desktop-web && electron .",
+    "desktop:dist": "npm run build:desktop-web && electron-builder --publish never"
   },
   "devDependencies": {
     "@eslint/js": "^9.33.0",
     "@playwright/test": "^1.54.2",
     "@testing-library/jest-dom": "^6.6.4",
     "@testing-library/react": "^16.3.0",
+    "@turf/turf": "^7.2.0",
     "@types/geojson": "^7946.0.16",
     "@types/node": "^24.3.0",
     "@types/react": "^19.1.10",
     "@types/react-dom": "^19.1.7",
     "@vitejs/plugin-react": "^5.0.0",
+    "electron": "^38.8.6",
+    "electron-builder": "^26.18.0",
     "eslint": "^9.33.0",
     "eslint-plugin-react-hooks": "^5.2.0",
     "eslint-plugin-react-refresh": "^0.4.20",
     "globals": "^16.3.0",
     "jsdom": "^26.1.0",
+    "maplibre-gl": "^5.24.0",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1",
     "typescript": "~5.8.3",
     "typescript-eslint": "^8.39.1",
     "vite": "^7.1.2",
     "vitest": "^3.2.4"
+  },
+  "productName": "UrbanSense",
+  "description": "Street-level urban sensing for planners",
+  "author": "Rivan Aji",
+  "main": "electron/main.cjs",
+  "build": {
+    "appId": "id.urbansense.desktop",
+    "productName": "UrbanSense",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**",
+      "electron/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "backend/dist/urbansense-core",
+        "to": "urbansense-core"
+      }
+    ],
+    "asar": true,
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.education",
+      "identity": null
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Science",
+      "maintainer": "Rivan Aji <rivanaji20@gmail.com>"
+    },
+    "artifactName": "UrbanSense-${version}-${os}-${arch}.${ext}"
   }
 }

@@ -10,14 +10,30 @@ body,
 }
 
 body {
-  background: var(--color-background);
-  color: var(--color-text);
+  background: var(--canvas);
+  color: var(--ink);
   font-family: var(--font-sans);
-  font-feature-settings: "tnum" 1;
-  letter-spacing: 0;
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+input,
+select,
+textarea,
+table {
+  user-select: text;
 }
 
 button,
-input {
+input,
+select {
   font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }

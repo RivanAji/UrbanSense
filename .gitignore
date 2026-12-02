@@ -51,3 +51,12 @@ local_scripts/
 private_scripts/
 local_runs/
 output_gsv/
+
+# Desktop build outputs
+release/
+backend/dist/
+backend/build/
+backend/.venv-core/
+dist-models/
+tools/export_models/.venv/
+release-models/

@@ -1,7 +1,6 @@
 import itertools
 import math
 from typing import List, Optional
-from datetime import datetime
 
 import requests
 from PIL import Image
@@ -9,9 +8,11 @@ from aiohttp import ClientSession
 from requests import Session
 
 from . import api
-from .panorama import KakaoPanorama, PanoramaType
+from .panorama import KakaoPanorama
+from .parse import parse_panoramas, parse_panorama
 from ..dataclasses import Tile, Size
-from ..util import try_get, get_equirectangular_panorama, get_equirectangular_panorama_async, get_image, \
+from ..exif import save_with_metadata, OutputMetadata
+from ..util import get_equirectangular_panorama, get_equirectangular_panorama_async, get_image, \
     get_image_async, download_file, download_file_async
 
 PANO_COLS = [1, 8, 16]
@@ -38,40 +39,43 @@ def find_panoramas(lat: float, lon: float, radius: int = 35,
     :param session: *(optional)* A requests session.
     :return: A list of KakaoPanorama objects.
     """
-    response = api.find_panoramas_raw(lat, lon, radius, limit, session)
+    response = api.find_panoramas(lat, lon, radius, limit, session)
 
     if response["street_view"]["cnt"] == 0:
         return []
 
-    return _parse_panoramas(response)
+    return parse_panoramas(response)
 
 
 async def find_panoramas_async(lat: float, lon: float, session: ClientSession,
                                radius: int = 35, limit: int = 50) -> List[KakaoPanorama]:
-    response = await api.find_panoramas_raw_async(lat, lon, session, radius, limit)
+    response = await api.find_panoramas_async(lat, lon, session, radius, limit)
 
     if response["street_view"]["cnt"] == 0:
         return []
 
-    return _parse_panoramas(response)
+    return parse_panoramas(response)
 
 
 def find_panorama_by_id(panoid: int, neighbors: bool = True, session: Session = None) -> Optional[KakaoPanorama]:
     """
     Fetches metadata of a specific panorama.
 
+    This call only appears to work for the most recent coverage at a location. IDs of older panoramas will return
+    nothing even though they exist.
+
     :param panoid: The pano ID.
     :param neighbors: *(optional)* Whether an additional network request is made to fetch nearby panoramas.
         Defaults to True.
     :param session: *(optional)* A requests session.
-    :return: A KakaoPanorama object if a panorama with this ID exists, or None.
+    :return: A KakaoPanorama object if a panorama with this ID was found, or None.
     """
-    response = api.find_panorama_by_id_raw(panoid, session)
+    response = api.find_panorama_by_id(panoid, session)
 
     if response["street_view"]["cnt"] == 0:
         return None
 
-    pano = _parse_panorama(response["street_view"]["street"])
+    pano = parse_panorama(response["street_view"]["street"])
     if neighbors:
         pano.neighbors = find_panoramas(pano.lat, pano.lon, session=session)
     return pano
@@ -79,12 +83,12 @@ def find_panorama_by_id(panoid: int, neighbors: bool = True, session: Session = 
 
 async def find_panorama_by_id_async(panoid: int, session: ClientSession,
                                     neighbors: bool = True) -> Optional[KakaoPanorama]:
-    response = await api.find_panorama_by_id_raw_async(panoid, session)
+    response = await api.find_panorama_by_id_async(panoid, session)
 
     if response["street_view"]["cnt"] == 0:
         return None
 
-    pano = _parse_panorama(response["street_view"]["street"])
+    pano = parse_panorama(response["street_view"]["street"])
     if neighbors:
         pano.neighbors = await find_panoramas_async(pano.lat, pano.lon, session)
     return pano
@@ -125,7 +129,7 @@ async def get_panorama_async(pano: KakaoPanorama, session: ClientSession, zoom: 
 
 def download_panorama(pano: KakaoPanorama, path: str, zoom: int = 2, pil_args: dict = None) -> None:
     """
-    Downloads a panorama to a file.
+    Downloads a panorama to a file. If the chosen format is JPEG, Exif and XMP GPano metadata are included.
 
     :param pano: The panorama to download.
     :param path: Output path.
@@ -138,7 +142,7 @@ def download_panorama(pano: KakaoPanorama, path: str, zoom: int = 2, pil_args: d
     if pil_args is None:
         pil_args = {}
     image = get_panorama(pano, zoom=zoom)
-    image.save(path, **pil_args)
+    save_with_metadata(image, path, pil_args, _build_output_metadata_object(pano, image))
 
 
 async def download_panorama_async(pano: KakaoPanorama, path: str, session: ClientSession,
@@ -146,7 +150,25 @@ async def download_panorama_async(pano: KakaoPanorama, path: str, session: Clien
     if pil_args is None:
         pil_args = {}
     image = await get_panorama_async(pano, session, zoom=zoom)
-    image.save(path, **pil_args)
+    save_with_metadata(image, path, pil_args, _build_output_metadata_object(pano, image))
+
+
+def _build_output_metadata_object(pano: KakaoPanorama, image: Image.Image) -> OutputMetadata:
+    if pano.heading:
+        heading = -pano.heading + math.pi
+    else:
+        heading = None
+    return OutputMetadata(
+        width=image.width,
+        height=image.height,
+        panoid=str(pano.id),
+        lat=pano.lat,
+        lon=pano.lon,
+        creator="Kakao",
+        is_equirectangular=True,
+        date=str(pano.date),
+        heading=heading,
+    )
 
 
 def get_depthmap(pano: KakaoPanorama, session: Session = None) -> Image.Image:
@@ -182,29 +204,6 @@ async def download_depthmap_async(pano: KakaoPanorama, path: str, session: Clien
 def _build_depthmap_url(pano):
     return f"https://map.daumcdn.net/map_roadview/depthmap_meerkat" \
            f"{pano.image_path}_W.png"
-
-
-def _parse_panoramas(response):
-    return [_parse_panorama(pano) for pano in response["street_view"]["streetList"]]
-
-
-def _parse_panorama(pano_json: dict) -> KakaoPanorama:
-    pano = KakaoPanorama(
-        id=pano_json["id"],
-        lat=pano_json["wgsy"],
-        lon=pano_json["wgsx"],
-        heading=math.radians(float(pano_json["angle"])),
-        image_path=pano_json["img_path"],
-        # shot_date sometimes returns the time as 00:00:00, but the image url is always correct
-        date=datetime.strptime(pano_json["img_path"].split("_")[-1], "%Y%m%d%H%M%S"),
-        street_name=try_get(lambda: pano_json["st_name"]),
-        address=try_get(lambda: pano_json["addr"]),
-        street_type=try_get(lambda: pano_json["st_type"]),
-        panorama_type=PanoramaType(int(pano_json["shot_tool"]))
-    )
-    if "past" in pano_json and pano_json["past"] is not None:
-        pano.historical = [_parse_panorama(past) for past in pano_json["past"]]
-    return pano
 
 
 def _generate_tile_list(pano: KakaoPanorama, zoom: int) -> List[Tile]:

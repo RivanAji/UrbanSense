@@ -24,6 +24,28 @@ uvicorn app.main:app --reload --port 8000
 
 The frontend defaults to `http://localhost:8000` for API calls. Set `VITE_URBANSENSE_API_URL` to override.
 
+## Desktop app (Windows, macOS, Linux)
+
+The desktop build wraps the same frontend in Electron and runs the backend as a frozen sidecar (`urbansense-core`) with ONNX models instead of PyTorch. Plan and decisions: [docs/PRD-UrbanSense-Desktop.md](docs/PRD-UrbanSense-Desktop.md). End-user install guide: [docs/INSTALL.md](docs/INSTALL.md).
+
+```bash
+# 1. Export models once (needs torch; see tools/export_models/export.py)
+cd tools/export_models && uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python "torch==2.6.*" "torchvision==0.21.*" onnxconverter-common "transformers>=4.45,<5" onnx onnxruntime pillow numpy huggingface_hub opencv-python-headless pandas tqdm fastapi pydantic-settings python-multipart
+.venv/bin/python export.py            # writes dist-models/
+cd ../..
+
+# 2. Freeze the backend
+cd backend && uv venv --python 3.12 .venv-core && uv pip install --python .venv-core/bin/python -r requirements-core.txt pyinstaller
+.venv-core/bin/pyinstaller --noconfirm urbansense-core.spec
+cd ..
+
+# 3. Run, or build an installer for this OS into release/
+npm run desktop
+npm run desktop:dist
+```
+
+Installers for all three OSes are built by `.github/workflows/desktop.yml` (manual run, or push a `v*` tag). It downloads the bundled segmentation model from the `models-v1` release, which `tools/export_models/prepare_release_assets.sh` prepares.
+
 ## Data Policy
 
 Raw street-view imagery is temporary processing data. Derived indicators and exports are the persistent outputs.
