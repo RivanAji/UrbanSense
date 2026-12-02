@@ -6,7 +6,6 @@ on:
   workflow_dispatch:
   push:
     tags: ["v*"]
-    branches: [claude/urbansense-cross-platform-native-f4a9ac] # TEMP: remove before merge
 
 env:
   # Model packages are published once (tools/export_models) to this release.
