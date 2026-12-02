@@ -1,16 +1,20 @@
-import itertools
-from typing import List, Optional
-from PIL import Image
 from aiohttp import ClientSession
+import itertools
+import math
+from PIL import Image
 from requests import Session
+from typing import List, Optional
 
-from streetlevel.geo import *
-from .panorama import StreetViewPanorama, LocalizedString, CaptureDate
-from .depth import parse as parse_depth
 from . import api
-from ..dataclasses import Size, Tile
-from ..util import try_get, get_equirectangular_panorama, get_equirectangular_panorama_async
+from .panorama import StreetViewPanorama
+from .parse import parse_coverage_tile_response, parse_panorama_id_response, \
+    parse_panorama_radius_response
 from .util import is_third_party_panoid
+from ..dataclasses import Tile
+from ..exif import save_with_metadata, OutputMetadata, add_metadata
+from ..geo import wgs84_to_tile_coord
+from ..util import get_equirectangular_panorama, get_equirectangular_panorama_async, get_image, get_image_async, \
+    download_file, download_file_async
 
 
 def find_panorama(lat: float, lon: float, radius: int = 50, locale: str = "en",
@@ -33,18 +37,9 @@ def find_panorama(lat: float, lon: float, radius: int = 50, locale: str = "en",
     # the `SingleImageSearch` call returns a different kind of depth data
     # than `photometa`; need to deal with that at some point
 
-    resp = api.find_panorama_raw(lat, lon, radius=radius, download_depth=False,
+    response = api.find_panorama(lat, lon, radius=radius, download_depth=False,
                                  locale=locale, search_third_party=search_third_party, session=session)
-
-    response_code = resp[0][0][0]
-    # 0: OK
-    # 5: search returned no images
-    # don't know if there are others
-    if response_code != 0:
-        return None
-
-    pano = _parse_pano_message(resp[0][1])
-    return pano
+    return parse_panorama_radius_response(response)
 
 
 async def find_panorama_async(lat: float, lon: float, session: ClientSession, radius: int = 50,
@@ -52,18 +47,9 @@ async def find_panorama_async(lat: float, lon: float, session: ClientSession, ra
     # TODO
     # the `SingleImageSearch` call returns a different kind of depth data
     # than `photometa`; need to deal with that at some point
-    resp = await api.find_panorama_raw_async(lat, lon, session, radius=radius, download_depth=False,
+    response = await api.find_panorama_async(lat, lon, session, radius=radius, download_depth=False,
                                              locale=locale, search_third_party=search_third_party)
-
-    response_code = resp[0][0][0]
-    # 0: OK
-    # 5: search returned no images
-    # don't know if there are others
-    if response_code != 0:
-        return None
-
-    pano = _parse_pano_message(resp[0][1])
-    return pano
+    return parse_panorama_radius_response(response)
 
 
 def find_panorama_by_id(panoid: str, download_depth: bool = False, locale: str = "en",
@@ -81,33 +67,16 @@ def find_panorama_by_id(panoid: str, download_depth: bool = False, locale: str =
     :param session: *(optional)* A requests session.
     :return: A StreetViewPanorama object if a panorama with this ID exists, or None.
     """
-    resp = api.find_panorama_by_id_raw(panoid, download_depth=download_depth,
+    response = api.find_panorama_by_id(panoid, download_depth=download_depth,
                                        locale=locale, session=session)
-
-    response_code = resp[1][0][0][0]
-    # 1: OK
-    # 2: Not found
-    # don't know if there are others
-    if response_code != 1:
-        return None
-
-    pano = _parse_pano_message(resp[1][0])
-    return pano
+    return parse_panorama_id_response(response)
 
 
 async def find_panorama_by_id_async(panoid: str, session: ClientSession, download_depth: bool = False,
                                     locale: str = "en") -> Optional[StreetViewPanorama]:
-    resp = await api.find_panorama_by_id_raw_async(panoid, session, download_depth=download_depth, locale=locale)
-
-    response_code = resp[1][0][0][0]
-    # 1: OK
-    # 2: Not found
-    # don't know if there are others
-    if response_code != 1:
-        return None
-
-    pano = _parse_pano_message(resp[1][0])
-    return pano
+    response = await api.find_panorama_by_id_async(panoid, session,
+                                                   download_depth=download_depth, locale=locale)
+    return parse_panorama_id_response(response)
 
 
 def get_coverage_tile(tile_x: int, tile_y: int, session: Session = None) -> List[StreetViewPanorama]:
@@ -120,29 +89,21 @@ def get_coverage_tile(tile_x: int, tile_y: int, session: Session = None) -> List
     2) there are various hidden/removed locations which cannot be found by any other method
     (unless you access them by pano ID directly).
 
-    Note, however, that only ID, latitude and longitude of the most recent coverage are returned.
-    The rest of the metadata, as well as historical panoramas, must be fetched manually one by one.
+    This function returns ID, position, elevation, orientation, and links within the tile of the most recent coverage.
+    The rest of the metadata, such as historical panoramas or links across tiles, must be fetched manually one by one.
 
     :param tile_x: X coordinate of the tile.
     :param tile_y: Y coordinate of the tile.
     :param session: *(optional)* A requests session.
     :return: A list of StreetViewPanoramas. If no coverage was returned by the API, the list is empty.
     """
-    resp = api.get_coverage_tile_raw(tile_x, tile_y, session)
-
-    if resp is None:
-        return []
-
-    return _parse_coverage_tile_response(resp)
+    response = api.get_coverage_tile(tile_x, tile_y, session)
+    return parse_coverage_tile_response(response)
 
 
 async def get_coverage_tile_async(tile_x: int, tile_y: int, session: ClientSession) -> List[StreetViewPanorama]:
-    resp = await api.get_coverage_tile_raw_async(tile_x, tile_y, session)
-
-    if resp is None:
-        return []
-
-    return _parse_coverage_tile_response(resp)
+    response = await api.get_coverage_tile_async(tile_x, tile_y, session)
+    return parse_coverage_tile_response(response)
 
 
 def get_coverage_tile_by_latlon(lat: float, lon: float, session: Session = None) -> List[StreetViewPanorama]:
@@ -166,7 +127,7 @@ async def get_coverage_tile_by_latlon_async(lat: float, lon: float, session: Cli
 
 def download_panorama(pano: StreetViewPanorama, path: str, zoom: int = 5, pil_args: dict = None) -> None:
     """
-    Downloads a panorama to a file.
+    Downloads a panorama to a file. If the chosen format is JPEG, Exif and XMP GPano metadata are included.
 
     :param pano: The panorama to download.
     :param path: Output path.
@@ -177,18 +138,54 @@ def download_panorama(pano: StreetViewPanorama, path: str, zoom: int = 5, pil_ar
         `Image.save <https://pillow.readthedocs.io/en/stable/reference/Image.html#PIL.Image.Image.save>`_
         method, e.g. ``{"quality":100}``. Defaults to ``{}``.
     """
-    if pil_args is None:
-        pil_args = {}
-    image = get_panorama(pano, zoom=zoom)
-    image.save(path, **pil_args)
+    if pano.is_third_party:
+        zoom = _validate_get_panorama_params(pano, zoom)
+        url = _build_sized_third_party_image_url(pano, zoom)
+        download_file(url, path)
+        add_metadata(path, _build_output_metadata_object(pano, pano.image_sizes[zoom].x, pano.image_sizes[zoom].y))
+    else:
+        if pil_args is None:
+            pil_args = {}
+        image = get_panorama(pano, zoom=zoom)
+        save_with_metadata(image, path, pil_args, _build_output_metadata_object(pano, image.width, image.height))
 
 
 async def download_panorama_async(pano: StreetViewPanorama, path: str, session: ClientSession,
                                   zoom: int = 5, pil_args: dict = None) -> None:
-    if pil_args is None:
-        pil_args = {}
-    image = await get_panorama_async(pano, session, zoom=zoom)
-    image.save(path, **pil_args)
+    if pano.is_third_party:
+        zoom = _validate_get_panorama_params(pano, zoom)
+        url = _build_sized_third_party_image_url(pano, zoom)
+        await download_file_async(url, path, session)
+        add_metadata(path, _build_output_metadata_object(pano, pano.image_sizes[zoom].x, pano.image_sizes[zoom].y))
+    else:
+        if pil_args is None:
+            pil_args = {}
+        image = await get_panorama_async(pano, session, zoom=zoom)
+        save_with_metadata(image, path, pil_args, _build_output_metadata_object(pano, image.width, image.height))
+
+
+def _build_sized_third_party_image_url(pano: StreetViewPanorama, zoom: int) -> str:
+    width = str(pano.image_sizes[zoom].x)
+    height = str(pano.image_sizes[zoom].y)
+    url = f"https://lh3.ggpht.com/jsapi2/a/b/c/w{width}-h{height}/{pano.id}"
+    return url
+
+
+def _build_output_metadata_object(pano: StreetViewPanorama, width: int, height: int) -> OutputMetadata:
+    return OutputMetadata(
+        width=width,
+        height=height,
+        panoid=pano.id,
+        lat=pano.lat,
+        lon=pano.lon,
+        creator=pano.uploader if pano.uploader is not None else "Google",
+        is_equirectangular=True,
+        altitude=pano.elevation,
+        date=str(pano.date),
+        heading=-pano.heading if pano.heading else None,
+        pitch=pano.pitch,
+        roll=pano.roll,
+    )
 
 
 def get_panorama(pano: StreetViewPanorama, zoom: int = 5) -> Image.Image:
@@ -202,111 +199,47 @@ def get_panorama(pano: StreetViewPanorama, zoom: int = 5) -> Image.Image:
     :return: A PIL image containing the panorama.
     """
     zoom = _validate_get_panorama_params(pano, zoom)
+
+    if pano.is_third_party:
+        url = _build_sized_third_party_image_url(pano, zoom)
+        return get_image(url)
+
+    headers = {
+            "Host": "streetviewpixels-pa.googleapis.com",
+            "Origin": "https://www.google.com",
+            "Referer": "https://www.google.com/",
+            "User-Agent": "Mozilla/5.0 (Windows NT 11.0; Win64; x64; rv:151.0) Gecko/20100101 Firefox/151.0"
+        }
     return get_equirectangular_panorama(
         pano.image_sizes[zoom].x, pano.image_sizes[zoom].y,
-        pano.tile_size, _generate_tile_list(pano, zoom))
+        pano.tile_size, _generate_tile_list(pano, zoom),
+        headers=headers)
 
 
 async def get_panorama_async(pano: StreetViewPanorama, session: ClientSession, zoom: int = 5) -> Image.Image:
     zoom = _validate_get_panorama_params(pano, zoom)
+
+    if pano.is_third_party:
+        url = _build_sized_third_party_image_url(pano, zoom)
+        return await get_image_async(url, session)
+
+    headers = {
+            "Host": "streetviewpixels-pa.googleapis.com",
+            "Origin": "https://www.google.com",
+            "Referer": "https://www.google.com/",
+            "User-Agent": "Mozilla/5.0 (Windows NT 11.0; Win64; x64; rv:151.0) Gecko/20100101 Firefox/151.0"
+        }
     return await get_equirectangular_panorama_async(
         pano.image_sizes[zoom].x, pano.image_sizes[zoom].y,
         pano.tile_size, _generate_tile_list(pano, zoom),
-        session)
+        session, headers=headers)
 
 
-def _validate_get_panorama_params(pano, zoom):
+def _validate_get_panorama_params(pano: StreetViewPanorama, zoom: int) -> int:
     if not pano.image_sizes:
         raise ValueError("pano.image_sizes is None.")
     zoom = max(0, min(zoom, len(pano.image_sizes) - 1))
     return zoom
-
-
-def _parse_coverage_tile_response(tile):
-    panos = []
-    if tile[1] is not None and len(tile[1]) > 0:
-        for pano in tile[1][1]:
-            if pano[0][0] == 1:
-                continue
-            panoid = pano[0][0][1]
-            lat = pano[0][2][0][2]
-            lon = pano[0][2][0][3]
-            panos.append(StreetViewPanorama(panoid, lat, lon))
-    return panos
-
-
-def _parse_pano_message(msg):
-    img_sizes = msg[2][3][0]
-    img_sizes = list(map(lambda x: Size(x[0][1], x[0][0]), img_sizes))
-    panoid = msg[1][1]
-    lat = msg[5][0][1][0][2]
-    lon = msg[5][0][1][0][3]
-    others = try_get(lambda: msg[5][0][3][0])
-    date = msg[6][7]
-
-    source = try_get(lambda: msg[6][5][2]).lower()
-
-    try:
-        other_dates = msg[5][0][8]
-        other_dates = dict([(x[0], x[1]) for x in other_dates])
-    except (IndexError, TypeError):
-        other_dates = {}
-
-    street_name = try_get(lambda: msg[5][0][12][0][0][0][2])
-    if street_name is not None:
-        street_name = LocalizedString(street_name[0], street_name[1])
-
-    address = try_get(lambda: msg[3][2])
-    if address is not None:
-        address = [LocalizedString(x[0], x[1]) for x in address]
-
-    pano = StreetViewPanorama(
-        id=panoid,
-        lat=lat,
-        lon=lon,
-        heading=try_get(lambda: math.radians(msg[5][0][1][2][0])),
-        pitch=try_get(lambda: math.radians(90 - msg[5][0][1][2][1])),
-        roll=try_get(lambda: math.radians(msg[5][0][1][2][2])),
-        date=CaptureDate(date[0],
-                         date[1],
-                         date[2] if len(date) > 2 else None),
-        tile_size=Size(msg[2][3][1][0], msg[2][3][1][1]),
-        image_sizes=img_sizes,
-        source=source,
-        country_code=try_get(lambda: msg[5][0][1][4]),
-        street_name=street_name,
-        address=address,
-        copyright_message=try_get(lambda: msg[4][0][0][0][0]),
-        uploader=try_get(lambda: msg[4][1][0][0][0]),
-        uploader_icon_url=try_get(lambda: msg[4][1][0][2]),
-    )
-
-    # depth
-    raw_depth = try_get(lambda: msg[5][0][5][1][2])
-    if raw_depth:
-        pano.depth = parse_depth(raw_depth)
-
-    # parse neighbors and other dates
-    if others is not None and len(others) > 1:
-        for idx, other in enumerate(others[1:], start=1):
-            panoid = other[0][1]
-            lat = float(other[2][0][2])
-            lon = float(other[2][0][3])
-            heading = try_get(lambda: math.radians(float(other[2][2][0])))
-
-            connected = StreetViewPanorama(panoid, lat, lon, heading=heading)
-
-            if idx in other_dates:
-                connected.year = other_dates[idx][0]
-                connected.month = other_dates[idx][1]
-                pano.historical.append(connected)
-            else:
-                pano.neighbors.append(connected)
-
-            connected.street_name = try_get(lambda: other[3][2][0])
-    pano.historical = sorted(pano.historical, key=lambda x: (x.year, x.month), reverse=True)
-
-    return pano
 
 
 def _generate_tile_list(pano: StreetViewPanorama, zoom: int) -> List[Tile]:
@@ -320,10 +253,7 @@ def _generate_tile_list(pano: StreetViewPanorama, zoom: int) -> List[Tile]:
     rows = math.ceil(img_size.y / tile_height)
 
     IMAGE_URL = "https://streetviewpixels-pa.googleapis.com/v1/tile?cb_client=maps_sv.tactile&panoid={0:}&x={1:}&y={2:}&zoom={3:}"
-    THIRD_PARTY_IMAGE_URL = "https://lh3.ggpht.com/p/{0:}=x{1:}-y{2:}-z{3:}"
-
-    url_to_use = THIRD_PARTY_IMAGE_URL if is_third_party_panoid(pano.id) else IMAGE_URL
 
     coords = list(itertools.product(range(cols), range(rows)))
-    tiles = [Tile(x, y, url_to_use.format(pano.id, x, y, zoom)) for x, y in coords]
+    tiles = [Tile(x, y, IMAGE_URL.format(pano.id, x, y, zoom)) for x, y in coords]
     return tiles

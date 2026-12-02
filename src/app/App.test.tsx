@@ -14,9 +14,9 @@ describe("App shell", () => {
   it("renders PRD-aligned shell with default radius and layers", () => {
     render(<App />);
 
-    expect(screen.getByText("UrbanSense 1.0")).toBeInTheDocument();
+    expect(screen.getByText("UrbanSense")).toBeInTheDocument();
     expect(screen.getAllByText("Radius").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText("0.30 km")).toBeInTheDocument();
+    expect(screen.getByText("0.10 km")).toBeInTheDocument();
 
     fireEvent.click(screen.getByLabelText("Layers"));
 

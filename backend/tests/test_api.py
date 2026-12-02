@@ -63,10 +63,10 @@ def test_geojson_upload_validation(tmp_path):
     assert response.json()["layer_type"] == "boundary"
 
 
-def test_provider_and_analysis_flow(tmp_path):
+def test_provider_and_analysis_flow(monkeypatch, tmp_path):
     app.dependency_overrides[get_settings] = lambda: override_settings(tmp_path)
 
-    def fake_segmentation(source, _job_dir):
+    def fake_segmentation(source, _job_dir, _model_dir, _progress=None):
         features = []
         for feature in source["features"]:
             features.append({
@@ -84,7 +84,7 @@ def test_provider_and_analysis_flow(tmp_path):
             })
         return {"type": "FeatureCollection", "features": features, "properties": {"failed_count": 0}}
 
-    services.run_zensvi_segmentation = fake_segmentation
+    monkeypatch.setattr(services, "run_onnx_segmentation", fake_segmentation)
     with TestClient(app) as client:
         import_response = client.post(
             "/api/import/provider",
@@ -125,7 +125,7 @@ def test_provider_and_analysis_flow(tmp_path):
 def test_osm_provider_uses_boundary(monkeypatch, tmp_path):
     app.dependency_overrides[get_settings] = lambda: override_settings(tmp_path)
 
-    def fake_post_overpass(_query: str):
+    def fake_post_overpass(_query: str, quick: bool = False, progress=None):
         return {
             "elements": [
                 {"type": "node", "id": 1, "lat": -6.2, "lon": 106.8},
@@ -155,3 +155,46 @@ def test_osm_provider_uses_boundary(monkeypatch, tmp_path):
     body = response.json()
     assert body["output_layer"]["name"] == "OSM Buildings"
     assert body["feature_count"] == 1
+
+
+def test_left_right_views_follow_road_bearing():
+    from app.provider_adapters import left_right_headings
+
+    # Road heading east (90°), camera car facing north (0°): look north and south, i.e. 0° and 180° relative to the pano.
+    views = left_right_headings({"road_bearing": 90.0, "pano_heading": 0.0})
+    assert [(side, compass, relative) for side, compass, relative in views] == [("left", 0.0, 0.0), ("right", 180.0, 180.0)]
+
+    # Uploaded points have no road: fall back to the capture direction, i.e. ±90° from the pano centre.
+    views = left_right_headings({"road_bearing": None, "pano_heading": 30.0})
+    assert [(compass, relative) for _side, compass, relative in views] == [(300.0, 270.0), (120.0, 90.0)]
+
+
+def test_progress_is_readable_while_task_runs():
+    from app.progress import Progress
+
+    progress = Progress("task-123")
+    counter = progress.stage(4, "Segmenting")
+    counter.step("Segmenting 1/4 · P001.jpg")
+    with TestClient(app) as client:
+        body = client.get("/api/progress/task-123").json()
+        missing = client.get("/api/progress/unknown").json()
+    assert body["message"] == "Segmenting 1/4 · P001.jpg"
+    assert (body["done"], body["total"]) == (1, 4)
+    assert missing["message"] is None
+
+
+def test_photo_folder_import(tmp_path):
+    folder = tmp_path / "photos"
+    folder.mkdir()
+    for name in ("a.jpg", "b.png", "notes.txt"):
+        (folder / name).write_bytes(b"x")
+    app.dependency_overrides[get_settings] = lambda: override_settings(tmp_path)
+    with TestClient(app) as client:
+        response = client.post("/api/import/folder", json={"path": str(folder)})
+        missing = client.post("/api/import/folder", json={"path": str(tmp_path / "nope")})
+    app.dependency_overrides.clear()
+    assert response.status_code == 200
+    body = response.json()
+    assert body["photo_count"] == 2
+    assert body["points_geojson"]["features"][0]["geometry"] is None
+    assert missing.status_code == 400

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import maplibregl, {
   type ExpressionSpecification,
   type GeoJSONSource,
@@ -6,7 +6,7 @@ import maplibregl, {
   type StyleSpecification
 } from "maplibre-gl";
 import type { FeatureCollection, Geometry } from "geojson";
-import { MAP_STYLE_URL, URBANSENSE_API_URL } from "../../lib/constants";
+import { MAP_STYLE_URL, URBANSENSE_API_URL, withApiToken } from "../../lib/constants";
 import type { LngLat } from "../../lib/geo";
 import type { RadiusKilometers } from "../../features/catchment/catchment.types";
 import type { UrbanSenseLayer } from "../../features/layers/layers.types";
@@ -43,6 +43,49 @@ const DEFAULT_MAP_STYLE: StyleSpecification = {
   ]
 };
 
+// Free OpenMapTiles-schema vector tiles (no API key); only the building layer is used for 3D extrusion.
+const BUILDING_TILES_URL = "https://tiles.openfreemap.org/planet";
+const BUILDINGS_3D_LAYER = "buildings-3d";
+
+function setThreeDimensional(map: MapLibreMap, enabled: boolean) {
+  if (enabled) {
+    if (!map.getSource("openfreemap")) {
+      map.addSource("openfreemap", { type: "vector", url: BUILDING_TILES_URL });
+    }
+    if (!map.getLayer(BUILDINGS_3D_LAYER)) {
+      // Insert under the UrbanSense data layers so analysis points stay visible above buildings.
+      const firstDataLayer = map.getStyle().layers?.find((layer) => layer.id.startsWith("urbansense-"))?.id;
+      map.addLayer(
+        {
+          id: BUILDINGS_3D_LAYER,
+          type: "fill-extrusion",
+          source: "openfreemap",
+          "source-layer": "building",
+          minzoom: 13,
+          paint: {
+            "fill-extrusion-color": "#d9d6cf",
+            "fill-extrusion-height": ["coalesce", ["get", "render_height"], 6],
+            "fill-extrusion-base": ["coalesce", ["get", "render_min_height"], 0],
+            "fill-extrusion-opacity": 0.85
+          }
+        },
+        firstDataLayer
+      );
+    }
+    map.setLayoutProperty(BUILDINGS_3D_LAYER, "visibility", "visible");
+    map.dragRotate.enable();
+    map.touchZoomRotate.enableRotation();
+    map.easeTo({ pitch: 60, bearing: map.getBearing() || -20, duration: 600 });
+  } else {
+    if (map.getLayer(BUILDINGS_3D_LAYER)) {
+      map.setLayoutProperty(BUILDINGS_3D_LAYER, "visibility", "none");
+    }
+    map.easeTo({ pitch: 0, bearing: 0, duration: 600 });
+    map.dragRotate.disable();
+    map.touchZoomRotate.disableRotation();
+  }
+}
+
 type MapViewProps = {
   center: LngLat;
   radiusKilometers: RadiusKilometers;
@@ -58,6 +101,7 @@ export function MapView({ center, radiusKilometers, layers, focusLayer, onCenter
   const latestLayers = useRef(layers);
   const initialCenter = useRef(center);
   const hoverPopup = useRef<maplibregl.Popup | null>(null);
+  const [mode, setMode] = useState<"2d" | "3d">("2d");
 
   latestCenterChange.current = onCenterChange;
   latestLayers.current = layers;
@@ -72,10 +116,13 @@ export function MapView({ center, radiusKilometers, layers, focusLayer, onCenter
       style: MAP_STYLE_URL || DEFAULT_MAP_STYLE,
       center: [initialCenter.current.lng, initialCenter.current.lat],
       zoom: 15,
+      maxPitch: 75,
+      dragRotate: false,
       attributionControl: false
     });
+    map.touchZoomRotate.disableRotation();
 
-    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "bottom-right");
+    map.addControl(new maplibregl.NavigationControl({ showCompass: true, visualizePitch: true }), "bottom-right");
     map.addControl(
       new maplibregl.AttributionControl({
         compact: true,
@@ -204,9 +251,35 @@ export function MapView({ center, radiusKilometers, layers, focusLayer, onCenter
     });
   }, [focusLayer?.layerId, focusLayer?.nonce]);
 
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) {
+      return;
+    }
+    if (map.isStyleLoaded()) {
+      setThreeDimensional(map, mode === "3d");
+    } else {
+      map.once("load", () => setThreeDimensional(map, mode === "3d"));
+    }
+  }, [mode]);
+
   return (
     <div className="map-view">
       <div className="map-view__canvas" ref={containerRef} aria-label="Interactive urban sensing map" />
+      <div className="map-view__mode" role="radiogroup" aria-label="Map view">
+        {(["2d", "3d"] as const).map((value) => (
+          <button
+            key={value}
+            type="button"
+            role="radio"
+            aria-checked={mode === value}
+            className={mode === value ? "is-active" : ""}
+            onClick={() => setMode(value)}
+          >
+            {value.toUpperCase()}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
@@ -299,8 +372,8 @@ function addLayerStyle(map: MapLibreMap, layer: UrbanSenseLayer, radiusKilometer
       type: "fill",
       source,
       paint: {
-        "fill-color": "#dff3ff",
-        "fill-opacity": 0.22
+        "fill-color": "#1b1e1d",
+        "fill-opacity": 0.04
       }
     });
     map.addLayer({
@@ -308,7 +381,7 @@ function addLayerStyle(map: MapLibreMap, layer: UrbanSenseLayer, radiusKilometer
       type: "line",
       source,
       paint: {
-        "line-color": "#0080ff",
+        "line-color": "#1b1e1d",
         "line-width": 2,
         "line-dasharray": [1.2, 2.2]
       }
@@ -391,7 +464,7 @@ function addLayerStyle(map: MapLibreMap, layer: UrbanSenseLayer, radiusKilometer
   const color = layer.type === "street_imagery"
     ? "#ff1f1f"
     : layer.type === "perception_result"
-      ? "#8a5cf6"
+      ? perceptionColorExpression(layer.visualizationMetric ?? "safety")
       : layer.type === "segmentation_result"
         ? segmentationColorExpression(layer.visualizationMetric ?? "gvi")
         : "#00d53f";
@@ -430,13 +503,18 @@ function layerLayerIds(layer: UrbanSenseLayer): string[] {
 
 function segmentationColorExpression(metric: string): ExpressionSpecification {
   const ramps: Record<string, [string, string, string]> = {
-    gvi: ["#effff4", "#33c96f", "#004529"],
-    svi: ["#edf8ff", "#39a7ff", "#08306b"],
-    bvi: ["#fff9db", "#f6bf26", "#7a4b00"],
-    rvi: ["#f7f7f7", "#8f9aa0", "#111820"]
+    gvi: ["#e4efe5", "#4c8c55", "#1f4425"],
+    svi: ["#e6f0f8", "#6ea6cf", "#24506f"],
+    bvi: ["#f3e9e3", "#a0715a", "#4f3122"],
+    rvi: ["#eeeef0", "#7c7f86", "#2e3034"]
   };
   const [low, mid, high] = ramps[metric] ?? ramps.gvi;
   return ["interpolate", ["linear"], ["coalesce", ["get", metric], 0], 0, low, 0.5, mid, 1, high];
+}
+
+// Perception scores run 1 (low) to 9 (high).
+function perceptionColorExpression(metric: string): ExpressionSpecification {
+  return ["interpolate", ["linear"], ["coalesce", ["get", metric], 5], 1, "#b5533c", 5, "#edede8", 9, "#3e7ca8"];
 }
 
 function renderedLayerIds(map: MapLibreMap, layers: UrbanSenseLayer[]): string[] {
@@ -563,7 +641,7 @@ function absolutePreviewUrl(previewUrl: string | undefined): string | undefined 
   if (/^https?:\/\//.test(previewUrl)) {
     return previewUrl;
   }
-  return `${URBANSENSE_API_URL}${previewUrl}`;
+  return withApiToken(`${URBANSENSE_API_URL}${previewUrl}`);
 }
 
 function escapeHtml(value: string): string {

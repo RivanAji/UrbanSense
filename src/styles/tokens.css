@@ -1,37 +1,66 @@
-@font-face {
-  font-family: "Geist Sans";
-  src: url("../../node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2") format("woff2");
-  font-display: swap;
-  font-weight: 100 900;
-}
-
-@font-face {
-  font-family: "Geist Mono";
-  src: url("../../node_modules/geist/dist/fonts/geist-mono/GeistMono-Variable.woff2") format("woff2");
-  font-display: swap;
-  font-weight: 100 900;
-}
-
-@font-face {
-  font-family: "Geist Pixel Square";
-  src: url("../../node_modules/geist/dist/fonts/geist-pixel/GeistPixel-Square.woff2") format("woff2");
-  font-display: swap;
-}
-
+/* Design tokens (PRD Appendix A.3). Frame colours are near-monochrome; colour is reserved for data. */
 :root {
-  --color-background: #f7f9fb;
-  --color-panel: rgb(255 255 255 / 92%);
-  --color-panel-border: #dce5ef;
-  --color-text: #071118;
-  --color-muted: #64717d;
-  --color-soft: #eaf0f6;
-  --color-building: #102536;
-  --color-catchment: #00a7ff;
-  --color-accent: #0077ff;
-  --color-accent-soft: #e8f5ff;
-  --color-grid: #c8d7e4;
-  --shadow-panel: 0 24px 70px rgb(12 31 48 / 16%);
-  --font-sans: "Geist Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-mono: "Geist Mono", "SFMono-Regular", Consolas, monospace;
-  --font-pixel: "Geist Pixel Square", "Geist Mono", monospace;
+  color-scheme: light dark;
+
+  --surface: #ffffff;
+  --surface-sunken: #f7f8f6;
+  --canvas: #f3f4f2;
+  --ink: #1b1e1d;
+  --ink-muted: #6a6f6c;
+  --line: #e3e5e1;
+  --line-strong: #cfd2cd;
+  --action: #1b1e1d;
+  --action-ink: #ffffff;
+  --focus: #2f6fb0;
+  --danger: #b5533c;
+  --ready: #4c8c55;
+  --busy: #c79a2b;
+  --hover: rgb(27 30 29 / 5%);
+  --selected: rgb(27 30 29 / 8%);
+  --shadow-float: 0 4px 16px rgb(0 0 0 / 8%);
+
+  /* Data colours: the only saturated colours in the app. */
+  --data-green: #4c8c55;
+  --data-building: #a0715a;
+  --data-sky: #6ea6cf;
+  --data-road: #7c7f86;
+  --data-other: #cfcfc9;
+
+  --radius-sm: 4px;
+  --radius-md: 8px;
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", Cantarell, "Noto Sans", Ubuntu, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace;
+
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 15px;
+  --text-lg: 20px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #17191a;
+    --surface-sunken: #131516;
+    --canvas: #0f1112;
+    --ink: #e8eae8;
+    --ink-muted: #9aa09c;
+    --line: #2a2d2c;
+    --line-strong: #3a3e3c;
+    --action: #e8eae8;
+    --action-ink: #17191a;
+    --focus: #7fb2e5;
+    --hover: rgb(232 234 232 / 6%);
+    --selected: rgb(232 234 232 / 10%);
+    --shadow-float: 0 4px 16px rgb(0 0 0 / 40%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

@@ -4,6 +4,7 @@ import csv
 import json
 import math
 import shutil
+import time
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -13,18 +14,22 @@ from uuid import uuid4
 
 from fastapi import HTTPException, UploadFile
 
+from . import geofabrik
 from .core.config import Settings
 from .provider_adapters import (
     fetch_google_points,
     image_index,
     run_global_streetscape_download,
-    run_zensvi_perception,
-    run_zensvi_segmentation,
+    run_onnx_perception,
+    run_onnx_segmentation,
     run_zensvi_download,
     transform_google_images,
+    legacy_view,
     write_points_csv,
 )
-from .schemas import ImportProviderRequest, RadiusRequest
+from .progress import NO_PROGRESS, Progress
+from .model_store import PERCEPTION_MODEL_IDS, SEGMENTATION_MODEL_ID, ModelStore
+from .schemas import ImportFolderRequest, ImportProviderRequest, RadiusRequest
 
 
 def now_iso() -> str:
@@ -38,6 +43,7 @@ class JobStore:
         self.root.mkdir(parents=True, exist_ok=True)
 
     def create(self) -> tuple[str, Path]:
+        self.delete_expired()
         job_id = f"job_{uuid4().hex[:12]}"
         job_dir = self.root / job_id
         (job_dir / "input" / "images").mkdir(parents=True)
@@ -65,6 +71,15 @@ class JobStore:
         job_dir = self.dir(job_id)
         if job_dir.exists():
             shutil.rmtree(job_dir)
+
+    def delete_expired(self) -> None:
+        cutoff = datetime.now(timezone.utc).timestamp() - self.settings.temp_ttl_minutes * 60
+        for job_dir in self.root.glob("job_*"):
+            try:
+                if job_dir.is_dir() and job_dir.stat().st_mtime < cutoff:
+                    shutil.rmtree(job_dir)
+            except OSError:
+                continue
 
 
 def create_radius_boundary(request: RadiusRequest, settings: Settings) -> dict[str, Any]:
@@ -132,6 +147,7 @@ async def parse_geojson_upload(file: UploadFile) -> dict[str, Any]:
 
 
 def import_provider(request: ImportProviderRequest, settings: Settings, store: JobStore) -> dict[str, Any]:
+    progress = Progress(request.task_id)
     if request.provider == "osm":
         if request.query not in {"building", "street"}:
             raise HTTPException(status_code=400, detail="OSM query must be building or street")
@@ -141,7 +157,21 @@ def import_provider(request: ImportProviderRequest, settings: Settings, store: J
         if not is_polygon_collection(boundary):
             raise HTTPException(status_code=400, detail="OSM import requires polygon boundary layer")
         job_id, _ = store.create()
-        geojson = fetch_osm_features(boundary, request.query, request.max_features or 5000)
+        max_features = request.max_features or 5000
+        osm_source = request.osm_source
+        if osm_source == "geofabrik":
+            geojson = fetch_geofabrik_features(boundary, request.query, max_features, settings, progress)
+        else:
+            try:
+                geojson = fetch_osm_features(boundary, request.query, max_features, quick=osm_source == "auto", progress=progress)
+                osm_source = "overpass"
+            except HTTPException:
+                if osm_source != "auto":
+                    raise
+                # Public Overpass servers are often overloaded; the Geofabrik extract always works.
+                progress("Overpass servers are busy · switching to Geofabrik extract")
+                geojson = fetch_geofabrik_features(boundary, request.query, max_features, settings, progress)
+                osm_source = "geofabrik"
         payload = store.read_job(job_id)
         payload["layers"][f"layer_osm_{request.query}"] = geojson
         payload["results"][f"osm_{request.query}"] = geojson
@@ -157,6 +187,7 @@ def import_provider(request: ImportProviderRequest, settings: Settings, store: J
                 "status": "RESULT",
             },
             "feature_count": len(geojson["features"]),
+            "osm_source": osm_source,
             "geojson": geojson,
         }
 
@@ -227,22 +258,23 @@ def import_provider(request: ImportProviderRequest, settings: Settings, store: J
     output_dir = job_dir / "input" / "images" / request.provider
     try:
         if request.provider == "google_streetview":
-            resolution = request.resolution or "low"
-            fov = request.fov or "standard"
-            results = fetch_google_points(points, output_dir)
-            previews = transform_google_images(output_dir, request.transform or "panorama", resolution, fov)
+            view = request.view.model_dump() if request.view else legacy_view(request.transform, request.resolution, request.fov)
+            results = fetch_google_points(points, output_dir, settings.svi_search_radius_m, progress, zoom=view["zoom"])
+            previews = transform_google_images(output_dir, view, results=results, progress=progress)
             geojson = imagery_results_to_geojson(
                 request.provider,
                 results,
                 job_id,
-                resolution,
-                fov,
-                request.transform or "panorama",
+                f"{view['width']}px",
+                f"{view['fov']:g}",
+                view["projection"],
                 previews,
+                metric=view["metric"],
             )
         else:
             csv_path = job_dir / "input" / "points.csv"
             write_points_csv(points, csv_path)
+            progress(f"Downloading {provider_name(request.provider)} for {len(points)} points ")
             run_zensvi_download(request.provider, request.api_key or settings.mapillary_api_key, csv_path, output_dir)
             previews = image_index(output_dir)
             geojson = zensvi_results_to_geojson(
@@ -288,10 +320,60 @@ def import_provider(request: ImportProviderRequest, settings: Settings, store: J
     }
 
 
-def run_segmentation(job_id: str, input_layer_id: str, store: JobStore) -> dict[str, Any]:
+PHOTO_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
+
+
+def import_photo_folder(request: ImportFolderRequest, settings: Settings, store: JobStore) -> dict[str, Any]:
+    """Own street photos without coordinates: copy them into a job so segmentation/perception run as usual."""
+    folder = Path(request.path).expanduser()
+    if not folder.is_dir():
+        raise HTTPException(status_code=400, detail=f"Folder not found: {folder}")
+    pattern = "**/*" if request.recursive else "*"
+    photos = sorted(path for path in folder.glob(pattern) if path.is_file() and path.suffix.lower() in PHOTO_SUFFIXES and not path.name.startswith("."))
+    if not photos:
+        raise HTTPException(status_code=400, detail="No .jpg, .png or .webp photos in this folder")
+    if len(photos) > settings.max_photos_per_folder:
+        raise HTTPException(status_code=400, detail=f"Folder has {len(photos)} photos; the limit is {settings.max_photos_per_folder}")
+
+    job_id, job_dir = store.create()
+    image_dir = job_dir / "input" / "images"
+    features = []
+    for index, photo in enumerate(photos):
+        sample_id = f"F{index + 1:04d}"
+        copied = image_dir / f"{sample_id}{photo.suffix.lower()}"
+        shutil.copy2(photo, copied)
+        features.append({
+            "type": "Feature",
+            "geometry": None,
+            "properties": {
+                "sample_id": sample_id,
+                "provider": "local_folder",
+                "file_name": str(photo.relative_to(folder)),
+                "preview_url": f"/api/imagery/preview/{job_id}/{sample_id}",
+                "image_path": str(copied),
+                "status": "TEMP",
+            },
+        })
+    geojson = {"type": "FeatureCollection", "features": features}
+    layer_id = "layer_local_folder_imagery"
+    payload = store.read_job(job_id)
+    payload["layers"][layer_id] = geojson
+    store.write_job(job_id, payload)
+    return {
+        "job_id": job_id,
+        "layer_id": layer_id,
+        "folder": str(folder),
+        "photo_count": len(features),
+        "points_geojson": geojson,
+    }
+
+
+def run_segmentation(
+    job_id: str, input_layer_id: str, store: JobStore, models: ModelStore, progress: Progress = NO_PROGRESS
+) -> dict[str, Any]:
     job = store.read_job(job_id)
     source = job["layers"].get(input_layer_id) or first_imagery_layer(job)
-    result = run_zensvi_segmentation(source, store.dir(job_id))
+    result = aggregate_view_index(run_onnx_segmentation(source, store.dir(job_id), models.require(SEGMENTATION_MODEL_ID), progress))
     summary = summarize(result, ["gvi", "bvi", "svi", "rvi", "other", "total"])
     failed_count = int(result.get("properties", {}).get("failed_count", 0))
     job["results"]["segmentation"] = result
@@ -305,11 +387,62 @@ def run_segmentation(job_id: str, input_layer_id: str, store: JobStore) -> dict[
     }
 
 
-def run_perception(job_id: str, input_layer_id: str, store: JobStore, settings: Settings) -> dict[str, Any]:
+SEGMENTATION_KEYS = ["gvi", "bvi", "svi", "rvi", "other", "total"]
+
+
+def aggregate_view_index(result: dict[str, Any]) -> dict[str, Any]:
+    """Average the views of one point into a single View Index (Li et al. 2015 Eq. 1; Biljecki et al. 2023).
+
+    All views of a point share one size, so the mean of per-view ratios equals total class pixels / total pixels.
+    Limited indexes and view factors are left per view.
+    """
+    groups: dict[str, list[dict[str, Any]]] = {}
+    passthrough = []
+    for feature in result["features"]:
+        properties = feature["properties"]
+        if properties.get("metric_type") == "view_index" and (properties.get("view_count") or 1) > 1:
+            groups.setdefault(str(properties.get("source_sample_id")), []).append(feature)
+        else:
+            passthrough.append(feature)
+    merged = []
+    for source_id, features in groups.items():
+        first = features[0]
+        properties = {
+            key: value for key, value in first["properties"].items()
+            if key not in {"heading", "pitch", "view_index"}
+        }
+        for key in SEGMENTATION_KEYS:
+            values = [feature["properties"].get(key) for feature in features if isinstance(feature["properties"].get(key), (int, float))]
+            if values:
+                properties[key] = round(sum(values) / len(values), 4)
+        properties.update({
+            "sample_id": source_id,
+            "views_used": len(features),
+            "view_samples": ",".join(str(feature["properties"]["sample_id"]) for feature in features),
+            "segmentation_preview_url": str(first["properties"].get("segmentation_preview_url", "")).rsplit("/", 1)[0] + f"/{source_id}",
+        })
+        merged.append({**first, "properties": properties})
+    return {**result, "features": passthrough + merged}
+
+
+def run_perception(
+    job_id: str,
+    input_layer_id: str,
+    store: JobStore,
+    models: ModelStore,
+    dimensions: list[str] | None = None,
+    progress: Progress = NO_PROGRESS,
+) -> dict[str, Any]:
     job = store.read_job(job_id)
     source = job["layers"].get(input_layer_id) or first_imagery_layer(job)
-    result = run_zensvi_perception(source, store.dir(job_id), settings.default_zensvi_device)
-    keys = ["safety", "lively", "beautiful", "wealthy", "boring", "depressing"]
+    keys = [key for key in (dimensions or PERCEPTION_MODEL_IDS) if key in PERCEPTION_MODEL_IDS]
+    if not keys:
+        raise HTTPException(status_code=400, detail="Choose at least one perception dimension")
+    model_dirs = {}
+    for key in keys:
+        progress(f"Checking model perception-{key}")
+        model_dirs[key] = models.require(PERCEPTION_MODEL_IDS[key])
+    result = run_onnx_perception(source, store.dir(job_id), model_dirs, progress)
     summary = summarize(result, keys)
     failed_count = int(result.get("properties", {}).get("failed_count", 0))
     job["results"]["perception"] = result
@@ -381,7 +514,7 @@ def export_csv_rows(job_id: str, store: JobStore) -> list[dict[str, Any]]:
     geojson = export_geojson(job_id, store)
     rows = []
     for feature in geojson["features"]:
-        points = flatten_coordinates(feature["geometry"]["coordinates"])
+        points = flatten_coordinates(feature["geometry"]["coordinates"]) if feature.get("geometry") else []
         lon, lat = points[0] if points else (None, None)
         rows.append({"lon": lon, "lat": lat, **feature.get("properties", {})})
     return rows
@@ -427,6 +560,7 @@ def imagery_results_to_geojson(
     fov: str,
     transform: str,
     transformed_previews: dict[str, list[dict[str, Any]]] | None = None,
+    metric: str = "limited_index",
 ) -> dict[str, Any]:
     features = []
     for result in results:
@@ -440,7 +574,12 @@ def imagery_results_to_geojson(
             "fov": None,
         }]
         for view_index, view in enumerate(views):
-            derived_sample_id = sample_id if len(views) == 1 else f"{sample_id}_theta{int(view.get('heading') or 0):03d}"
+            if len(views) == 1:
+                derived_sample_id = sample_id
+            elif view.get("suffix"):
+                derived_sample_id = f"{sample_id}_{view['suffix']}"
+            else:
+                derived_sample_id = f"{sample_id}_theta{int(view.get('heading') or 0):03d}"
             features.append({
                 "type": "Feature",
                 "geometry": {"type": "Point", "coordinates": [result["lon"], result["lat"]]},
@@ -456,9 +595,13 @@ def imagery_results_to_geojson(
                     "fov": fov,
                     "fov_degrees": view.get("fov"),
                     "heading": view.get("heading"),
+                    "pitch": view.get("pitch"),
+                    "metric_type": metric,
                     "view_index": view_index,
                     "view_count": len(views),
-                    "transform": view.get("view") or transform,
+                    "transform": transform,
+                    "view": view.get("view"),
+                    "road_bearing": result.get("road_bearing"),
                     "preview_url": f"/api/imagery/preview/{job_id}/{derived_sample_id}",
                     "image_path": view.get("path"),
                     "status": "TEMP",
@@ -572,11 +715,13 @@ def bounds_for(collection: dict[str, Any]) -> tuple[float, float, float, float]:
     return min(lats), min(lons), max(lats), max(lons)
 
 
-def fetch_osm_features(boundary: dict[str, Any], query: str, max_features: int) -> dict[str, Any]:
+def fetch_osm_features(
+    boundary: dict[str, Any], query: str, max_features: int, quick: bool = False, progress: Progress = NO_PROGRESS
+) -> dict[str, Any]:
     south, west, north, east = bounds_for(boundary)
     selector = 'way["building"]' if query == "building" else 'way["highway"]'
     overpass_query = f"""
-    [out:json][timeout:25];
+    [out:json][timeout:90];
     (
       {selector}({south},{west},{north},{east});
     );
@@ -584,29 +729,69 @@ def fetch_osm_features(boundary: dict[str, Any], query: str, max_features: int) 
     >;
     out skel qt;
     """
-    data = post_overpass(overpass_query)
+    data = post_overpass(overpass_query, quick=quick, progress=progress)
+    progress(f"Converting {len(data.get('elements', []))} OSM elements")
     geojson = overpass_to_geojson(data, query)
     filtered = filter_features_to_boundary(geojson, boundary)
     return {"type": "FeatureCollection", "features": filtered["features"][:max_features]}
 
 
-def post_overpass(query: str) -> dict[str, Any]:
+OVERPASS_ENDPOINTS = [
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+]
+
+
+def fetch_geofabrik_features(
+    boundary: dict[str, Any], query: str, max_features: int, settings: Settings, progress: Progress = NO_PROGRESS
+) -> dict[str, Any]:
+    bounds = bounds_for(boundary)
+    progress("Finding the Geofabrik region for this area")
+    region = geofabrik.find_region(geofabrik.load_index(settings.data_root), bounds)
+    pbf_path = geofabrik.region_file(settings.data_root, region, progress)
+    key = "_".join(f"{value:.5f}" for value in bounds)
+    cache_path = geofabrik.cache_dir(settings.data_root) / f"{region['id']}_{query}_{key}_{int(pbf_path.stat().st_mtime)}.geojson"
+    if cache_path.exists():
+        geojson = json.loads(cache_path.read_text())
+    else:
+        geojson = geofabrik.extract_ways(pbf_path, bounds, query, settings.data_root, progress)
+        cache_path.write_text(json.dumps(geojson))
+    filtered = filter_features_to_boundary(geojson, boundary)
+    return {"type": "FeatureCollection", "features": filtered["features"][:max_features], "properties": {"geofabrik_region": region["id"]}}
+
+
+def post_overpass(query: str, quick: bool = False, progress: Progress = NO_PROGRESS) -> dict[str, Any]:
+    # Public Overpass servers are often overloaded (502/504/429); try the next mirror instead of failing.
     encoded = urllib.parse.urlencode({"data": query}).encode("utf-8")
-    request = urllib.request.Request(
-        "https://overpass-api.de/api/interpreter",
-        data=encoded,
-        headers={
-            "Accept": "application/json",
-            "Content-Type": "application/x-www-form-urlencoded",
-            "User-Agent": "UrbanSense/1.0 (local urban analytics tool)",
-        },
-        method="POST",
+    errors = []
+    # quick: used by the "auto" source, which falls back to Geofabrik rather than waiting on slow servers.
+    endpoints = OVERPASS_ENDPOINTS[:2] if quick else [*OVERPASS_ENDPOINTS, OVERPASS_ENDPOINTS[0]]
+    timeout = 30 if quick else 100
+    for attempt, endpoint in enumerate(endpoints):
+        if attempt == len(OVERPASS_ENDPOINTS):
+            time.sleep(5)
+        progress(f"Querying OSM Overpass · {urllib.parse.urlparse(endpoint).netloc} (server {attempt + 1}/{len(endpoints)})")
+        request = urllib.request.Request(
+            endpoint,
+            data=encoded,
+            headers={
+                "Accept": "application/json",
+                "Content-Type": "application/x-www-form-urlencoded",
+                "User-Agent": "UrbanSense/1.0 (local urban analytics tool)",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except Exception as error:
+            errors.append(f"{urllib.parse.urlparse(endpoint).netloc}: {error}")
+    raise HTTPException(
+        status_code=502,
+        detail="All OSM Overpass servers failed. Try again in a minute or use the Geofabrik source. " + "; ".join(errors),
     )
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return json.loads(response.read().decode("utf-8"))
-    except Exception as error:
-        raise HTTPException(status_code=502, detail=f"OSM Overpass request failed: {error}") from error
 
 
 def overpass_to_geojson(data: dict[str, Any], query: str) -> dict[str, Any]:

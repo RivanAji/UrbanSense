@@ -1,6 +1,5 @@
 import itertools
 import math
-from datetime import datetime
 from typing import List, Optional
 
 from PIL import Image
@@ -9,8 +8,10 @@ from requests import Session
 
 from . import api
 from .panorama import YandexPanorama
-from ..dataclasses import Size, Tile
-from ..util import try_get, get_equirectangular_panorama, get_equirectangular_panorama_async
+from .parse import parse_panorama_response
+from ..dataclasses import Tile
+from ..exif import save_with_metadata, OutputMetadata
+from ..util import get_equirectangular_panorama, get_equirectangular_panorama_async
 
 
 def find_panorama(lat: float, lon: float, session: Session = None) -> Optional[YandexPanorama]:
@@ -25,23 +26,13 @@ def find_panorama(lat: float, lon: float, session: Session = None) -> Optional[Y
     :return: A YandexPanorama object if a panorama was found, or None.
     """
 
-    resp = api.find_panorama_raw(lat, lon, session)
-
-    if resp["status"] == "error":
-        return None
-
-    pano = _parse_panorama(resp["data"])
-    return pano
+    response = api.find_panorama(lat, lon, session)
+    return parse_panorama_response(response)
 
 
 async def find_panorama_async(lat: float, lon: float, session: ClientSession) -> Optional[YandexPanorama]:
-    resp = await api.find_panorama_raw_async(lat, lon, session)
-
-    if resp["status"] == "error":
-        return None
-
-    pano = _parse_panorama(resp["data"])
-    return pano
+    response = await api.find_panorama_async(lat, lon, session)
+    return parse_panorama_response(response)
 
 
 def find_panorama_by_id(panoid: str, session: Session = None) -> Optional[YandexPanorama]:
@@ -52,23 +43,13 @@ def find_panorama_by_id(panoid: str, session: Session = None) -> Optional[Yandex
     :param session: *(optional)* A requests session.
     :return: A YandexPanorama object if a panorama with this ID exists, or None.
     """
-    resp = api.find_panorama_by_id_raw(panoid, session)
-
-    if resp["status"] == "error":
-        return None
-
-    pano = _parse_panorama(resp["data"])
-    return pano
+    response = api.find_panorama_by_id(panoid, session)
+    return parse_panorama_response(response)
 
 
 async def find_panorama_by_id_async(panoid: str, session: ClientSession) -> Optional[YandexPanorama]:
-    resp = await api.find_panorama_by_id_raw_async(panoid, session)
-
-    if resp["status"] == "error":
-        return None
-
-    pano = _parse_panorama(resp["data"])
-    return pano
+    response = await api.find_panorama_by_id_async(panoid, session)
+    return parse_panorama_response(response)
 
 
 def get_panorama(pano: YandexPanorama, zoom: int = 0) -> Image.Image:
@@ -99,7 +80,9 @@ async def get_panorama_async(pano: YandexPanorama, session: ClientSession, zoom:
 
 def download_panorama(pano: YandexPanorama, path: str, zoom: int = 0, pil_args: dict = None) -> None:
     """
-    Downloads a panorama to a file.
+    Downloads a panorama to a file. If the chosen format is JPEG, Exif and XMP GPano metadata are included.
+
+    Note that most official car coverage has its bottom part cropped out.
 
     :param pano: The panorama to download.
     :param path: Output path.
@@ -113,7 +96,7 @@ def download_panorama(pano: YandexPanorama, path: str, zoom: int = 0, pil_args: 
     if pil_args is None:
         pil_args = {}
     image = get_panorama(pano, zoom=zoom)
-    image.save(path, **pil_args)
+    save_with_metadata(image, path, pil_args, _build_output_metadata_object(pano, image))
 
 
 async def download_panorama_async(pano: YandexPanorama, path: str, session: ClientSession,
@@ -121,7 +104,25 @@ async def download_panorama_async(pano: YandexPanorama, path: str, session: Clie
     if pil_args is None:
         pil_args = {}
     image = await get_panorama_async(pano, session, zoom=zoom)
-    image.save(path, **pil_args)
+    save_with_metadata(image, path, pil_args, _build_output_metadata_object(pano, image))
+
+
+def _build_output_metadata_object(pano: YandexPanorama, image: Image.Image) -> OutputMetadata:
+    if pano.heading:
+        heading = math.pi / 2 - pano.heading + math.pi / 2
+    else:
+        heading = None
+    return OutputMetadata(
+        width=image.width,
+        height=image.height,
+        panoid=pano.id,
+        lat=pano.lat,
+        lon=pano.lon,
+        creator=pano.author if pano.author else "Yandex",
+        is_equirectangular=True,
+        date=pano.date,
+        heading=heading,
+    )
 
 
 def _generate_tile_list(pano: YandexPanorama, zoom: int) -> List[Tile]:
@@ -146,76 +147,3 @@ def _validate_get_panorama_params(pano: YandexPanorama, zoom: int) -> int:
         raise ValueError("pano.image_sizes is None.")
     zoom = max(0, min(zoom, len(pano.image_sizes) - 1))
     return zoom
-
-
-def _parse_panorama(data: dict) -> YandexPanorama:
-    panoid = data["Data"]["panoramaId"]
-    pano = YandexPanorama(
-        id=panoid,
-        lat=float(data["Data"]["Point"]["coordinates"][1]),
-        lon=float(data["Data"]["Point"]["coordinates"][0]),
-
-        heading=math.radians(float(data["Data"]["EquirectangularProjection"]["Origin"][0])),
-
-        image_id=data["Data"]["Images"]["imageId"],
-        tile_size=Size(int(data["Data"]["Images"]["Tiles"]["width"]),
-                       int(data["Data"]["Images"]["Tiles"]["height"])),
-        image_sizes=_parse_image_sizes(data["Data"]["Images"]["Zooms"]),
-
-        neighbors=_parse_neighbors(data["Annotation"]["Graph"]["Nodes"], panoid),
-        historical=_parse_historical(data["Annotation"]["HistoricalPanoramas"], panoid),
-
-        date=_get_date_from_panoid(panoid),
-        height=int(data["Data"]["Point"]["coordinates"][2]),
-        street_name=data["Data"]["Point"]["name"],
-
-        author=try_get(lambda: data["Author"]["name"]),
-        author_avatar_url=try_get(lambda: data["Author"]["avatarUrlTemplate"]),
-    )
-    return pano
-
-
-def _get_date_from_panoid(panoid: str) -> datetime:
-    return datetime.utcfromtimestamp(int(panoid.split("_")[-1]))
-
-
-def _parse_image_sizes(zooms: dict) -> List[Size]:
-    sizes = [None] * len(zooms)
-    for zoom in zooms:
-        idx = int(zoom["level"])
-        sizes[idx] = Size(int(zoom["width"]), int(zoom["height"]))
-    return sizes
-
-
-def _parse_neighbors(nodes: List[dict], parent_id: str) -> List[YandexPanorama]:
-    panos = []
-    for node in nodes:
-        panoid = node["panoid"]
-        if panoid == parent_id:
-            continue
-        pano = YandexPanorama(
-            id=panoid,
-            lat=float(node["lat"]),
-            lon=float(node["lon"]),
-            date=_get_date_from_panoid(panoid)
-        )
-        panos.append(pano)
-    return panos
-
-
-def _parse_historical(historical: List[dict], parent_id: str) -> List[YandexPanorama]:
-    panos = []
-    for raw_pano in historical:
-        panoid = raw_pano["Connection"]["oid"]
-        if panoid == parent_id:
-            continue
-        pano = YandexPanorama(
-            id=panoid,
-            lat=float(raw_pano["Connection"]["Point"]["coordinates"][1]),
-            lon=float(raw_pano["Connection"]["Point"]["coordinates"][0]),
-            height=int(raw_pano["Connection"]["Point"]["coordinates"][2]),
-            date=_get_date_from_panoid(panoid)
-        )
-        panos.append(pano)
-    panos = sorted(panos, key=lambda x: x.date, reverse=True)
-    return panos

@@ -1,3 +1,4 @@
+import type { FigureGroundMetrics } from "../figure-ground/figureGround.types";
 import type { Feature, FeatureCollection, Geometry } from "geojson";
 
 export type UrbanSenseLayerStatus = "TEMP" | "RESULT" | "EXPORT";
@@ -32,7 +33,7 @@ export type UrbanSenseLayer = {
   geojson: FeatureCollection | Feature<Geometry> | null;
   createdAt: string;
   jobId?: string;
-  visualizationMetric?: SegmentationMetric;
+  visualizationMetric?: SegmentationMetric | PerceptionMetric;
   heatmapWeightProperty?: string;
 };
 
@@ -46,10 +47,28 @@ export type ProcessingStatus =
   | "Failed";
 
 export type ProviderId = "osm" | "google_streetview" | "mapillary" | "kartaview" | "global_streetscape";
-export type TransformMode = "panorama" | "perspective" | "fisheye";
+export type TransformMode = "panorama" | "perspective" | "left_right" | "fisheye";
 export type ResolutionMode = "low" | "medium" | "high";
 export type FovMode = "narrow" | "standard" | "wide";
+
+// Mirrors backend ViewSettings: how each Street View panorama is cut into analysis images.
+export type ViewMetric = "view_index" | "view_factor" | "limited_index";
+export type ViewAspect = "1:1" | "4:3" | "16:9" | "2:1";
+export type ViewSettings = {
+  metric: ViewMetric;
+  zoom: number;
+  projection: "equirectangular" | "perspective" | "fisheye";
+  headings: number[];
+  follow_road: boolean;
+  pitches: number[];
+  include_zenith: boolean;
+  stitch: boolean;
+  fov: number;
+  aspect: ViewAspect;
+  width: number;
+};
 export type SegmentationMetric = "gvi" | "bvi" | "svi" | "rvi";
+export type PerceptionMetric = "safety" | "wealthy" | "lively" | "beautiful" | "boring" | "depressing";
 export type SegmentationReportMetric = SegmentationMetric | "other";
 
 export type SegmentationSummary = {
@@ -102,4 +121,5 @@ export type AnalysisReport = {
   segmentationSamples?: SegmentationSample[];
   perception?: PerceptionSummary;
   perceptionSamples?: PerceptionSample[];
+  figureGround?: FigureGroundMetrics;
 };

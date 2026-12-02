@@ -1,0 +1,239 @@
+.view-picker {
+  display: grid;
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.view-picker__group {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+
+.view-picker__group legend,
+.view-picker__slider > span {
+  margin-bottom: 6px;
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.view-picker small {
+  color: var(--ink-muted);
+  font-weight: 400;
+  font-size: var(--text-xs);
+}
+
+.view-picker__outputs {
+  display: grid;
+  gap: 6px;
+}
+
+.view-picker__outputs button {
+  display: grid;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  padding: 8px 10px;
+  color: var(--ink-muted);
+  text-align: left;
+  cursor: pointer;
+}
+
+.view-picker__outputs button:hover {
+  background: var(--hover);
+}
+
+.view-picker__outputs button[aria-checked="true"] {
+  border-color: var(--ink);
+  color: var(--ink);
+}
+
+.view-picker__outputs strong {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.view-picker__outputs span {
+  font-size: var(--text-xs);
+}
+
+.view-picker__outputs em {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-style: normal;
+}
+
+.view-picker__chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.view-picker__chips button {
+  height: 26px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  padding: 0 8px;
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.view-picker__chips button:hover {
+  background: var(--hover);
+}
+
+.view-picker__chips button[aria-pressed="true"] {
+  border-color: var(--ink);
+  background: var(--selected);
+  color: var(--ink);
+}
+
+.view-picker__custom {
+  color: var(--ink);
+  font-size: var(--text-xs);
+}
+
+.view-picker__hint {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+}
+
+.view-picker__preview {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+
+.view-picker__preview svg {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 2 / 1;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+
+.view-picker__preview svg[viewBox="0 0 200 200"] {
+  aspect-ratio: 1;
+  max-width: 180px;
+  justify-self: center;
+  border: 0;
+}
+
+.view-picker__preview svg.is-clickable {
+  cursor: crosshair;
+}
+
+.view-picker__preview figcaption {
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+}
+
+.vp-sky {
+  fill: color-mix(in srgb, var(--data-sky) 22%, var(--surface));
+}
+
+.vp-ground {
+  fill: color-mix(in srgb, var(--data-road) 18%, var(--surface));
+}
+
+.vp-tile {
+  stroke: var(--line-strong);
+  stroke-width: 0.6;
+  stroke-dasharray: 2 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.vp-horizon {
+  stroke: var(--ink-muted);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.vp-ring {
+  fill: none;
+  stroke: var(--line-strong);
+  stroke-dasharray: 3 3;
+}
+
+.vp-view {
+  fill: color-mix(in srgb, var(--focus) 18%, transparent);
+  stroke: var(--focus);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.vp-label {
+  fill: var(--ink);
+  font-size: 11px;
+  font-family: var(--font-sans);
+}
+
+.view-picker__slider {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.view-picker__slider > span {
+  margin: 0;
+}
+
+.view-picker__slider output {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.view-picker__slider input,
+.view-picker__slider > small {
+  grid-column: 1 / -1;
+}
+
+.view-picker__slider input {
+  width: 100%;
+  accent-color: var(--action);
+}
+
+.view-picker .field {
+  margin: 0;
+}
+
+.view-picker__summary {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  font-size: var(--text-xs);
+}
+
+.view-picker__summary div {
+  display: grid;
+  grid-template-columns: 7.5rem 1fr;
+  gap: 8px;
+}
+
+.view-picker__summary dt {
+  color: var(--ink-muted);
+}
+
+.view-picker__summary dd {
+  margin: 0;
+  color: var(--ink);
+}
+
+.view-picker__notes {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0 0 0 14px;
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+}

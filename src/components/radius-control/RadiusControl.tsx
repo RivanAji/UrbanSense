@@ -22,7 +22,7 @@ export function RadiusControl({ radiusKilometers, onRadiusChange }: RadiusContro
         {radiusKilometers.toFixed(2)} km
       </output>
       <div className="radius-control__row">
-        <span>0.30</span>
+        <span>{MIN_RADIUS_KILOMETERS.toFixed(2)}</span>
         <input
           id="radius-control-slider"
           aria-label="Radius: Distance from the center in kilometers"
@@ -36,7 +36,7 @@ export function RadiusControl({ radiusKilometers, onRadiusChange }: RadiusContro
             onRadiusChange(Number(event.target.value));
           }}
         />
-        <span>1.20</span>
+        <span>{MAX_RADIUS_KILOMETERS.toFixed(2)}</span>
       </div>
     </section>
   );

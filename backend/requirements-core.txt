@@ -1,0 +1,35 @@
+# Desktop core: everything the packaged sidecar needs. No torch/transformers;
+# analysis runs on ONNX model packages (tools/export_models).
+fastapi>=0.115.0
+uvicorn>=0.30.0
+pydantic>=2.8.0
+pydantic-settings>=2.4.0
+python-multipart>=0.0.9
+numpy
+opencv-python-headless
+Pillow>=10.0.0
+requests
+onnxruntime>=1.18
+
+# streetlevel (Google Street View)
+aiohttp>=3.9.5
+protobuf>=3.17.3
+
+# zensvi.download (Mapillary, KartaView, Global Streetscapes)
+pandas
+geopandas>=1.0.0
+Shapely>=2.0.0
+pyproj
+osmnx>=2.0.0
+networkx>=3.1
+tqdm>=4.61.1
+tenacity>=8.0.0
+mercantile>=1.2.1
+mapbox-vector-tile>=2.0.0
+vt2geojson>=0.2.1
+haversine>=2.3.1
+turfpy>=0.0.7
+geojson>=2.5.0
+requests-toolbelt>=0.9.1
+huggingface_hub>=0.23.0
+osmium>=4.0
