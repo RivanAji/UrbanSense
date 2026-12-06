@@ -1,0 +1,135 @@
+.route-profile {
+  position: absolute;
+  right: 12px;
+  bottom: 28px;
+  left: 12px;
+  z-index: 3;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  padding: 6px 12px 10px;
+}
+
+.route-profile--closed {
+  right: auto;
+  padding-bottom: 6px;
+}
+
+.route-profile__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+}
+
+.route-profile__header button {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  border: 0;
+  background: transparent;
+  padding: 2px 0;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.route-profile__header button span,
+.route-profile__mean,
+.route-profile__ruler {
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+}
+
+.route-profile__readout {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 0;
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.route-profile__readout span {
+  color: var(--row-color);
+}
+
+.route-profile__body {
+  position: relative;
+  display: grid;
+  gap: 2px;
+  margin-top: 6px;
+}
+
+.route-profile__row {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: 8px;
+}
+
+.route-profile__label {
+  overflow: hidden;
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.route-profile__row svg {
+  width: 100%;
+  height: 30px;
+}
+
+.route-profile__row path {
+  fill: var(--row-color);
+}
+
+.route-profile__axis {
+  stroke: var(--line);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.route-profile__mean {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.route-profile__ruler {
+  position: relative;
+  height: 16px;
+  margin: 0 52px 0 80px;
+}
+
+.route-profile__ruler span {
+  position: absolute;
+  top: 2px;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.route-profile__ruler span:first-child {
+  transform: none;
+}
+
+.route-profile__ruler .route-profile__end {
+  right: 0;
+  left: auto;
+  transform: none;
+}
+
+.route-profile__hover {
+  position: absolute;
+  top: 0;
+  right: 52px;
+  bottom: 16px;
+  left: 80px;
+  cursor: crosshair;
+}
+
+.route-profile__hover i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--ink);
+}

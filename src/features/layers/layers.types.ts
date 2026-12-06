@@ -5,6 +5,7 @@ export type UrbanSenseLayerStatus = "TEMP" | "RESULT" | "EXPORT";
 
 export type UrbanSenseLayerType =
   | "boundary"
+  | "route"
   | "point_sample"
   | "street_imagery"
   | "vector"
@@ -34,6 +35,10 @@ export type UrbanSenseLayer = {
   createdAt: string;
   jobId?: string;
   visualizationMetric?: SegmentationMetric | PerceptionMetric;
+  /** Indexes the user asked for; a segmentation result carries only these. */
+  segmentationMetrics?: SegmentationMetric[];
+  /** 0–1, multiplied into the layer's own paint opacity. */
+  opacity?: number;
   heatmapWeightProperty?: string;
 };
 
@@ -118,6 +123,7 @@ export type AnalysisReport = {
   processedCount: number;
   failedCount: number;
   segmentation?: SegmentationSummary;
+  segmentationMetrics?: SegmentationMetric[];
   segmentationSamples?: SegmentationSample[];
   perception?: PerceptionSummary;
   perceptionSamples?: PerceptionSample[];

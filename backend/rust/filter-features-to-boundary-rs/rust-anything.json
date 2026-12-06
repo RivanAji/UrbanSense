@@ -1,0 +1,67 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "app/geometry/__init__.py",
+  "language": "python",
+  "kind": "pyo3",
+  "crate_name": "filter-features-to-boundary-rs",
+  "exports": [
+    {
+      "name": "filter_features_to_boundary",
+      "file": "app/geometry/__init__.py",
+      "line": 17,
+      "params": [
+        {
+          "name": "geojson",
+          "ts_type": "Record<string, unknown>",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "boundary",
+          "ts_type": "Record<string, unknown>",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "Record<string, unknown>",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": [
+    {
+      "name": "flatten_coordinates",
+      "file": "app/geometry/__init__.py",
+      "line": 5,
+      "reason": "not hot in the profiled run; `go` ports one function"
+    },
+    {
+      "name": "polygon_rings",
+      "file": "app/geometry/__init__.py",
+      "line": 33,
+      "reason": "not hot in the profiled run; `go` ports one function"
+    },
+    {
+      "name": "feature_intersects_rings",
+      "file": "app/geometry/__init__.py",
+      "line": 42,
+      "reason": "not hot in the profiled run; `go` ports one function"
+    },
+    {
+      "name": "point_in_ring_or_on_edge",
+      "file": "app/geometry/__init__.py",
+      "line": 51,
+      "reason": "not hot in the profiled run; `go` ports one function"
+    },
+    {
+      "name": "point_on_segment",
+      "file": "app/geometry/__init__.py",
+      "line": 69,
+      "reason": "not hot in the profiled run; `go` ports one function"
+    }
+  ]
+}

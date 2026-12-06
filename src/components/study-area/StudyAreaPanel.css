@@ -1,0 +1,53 @@
+.route-controls {
+  display: grid;
+}
+
+.route-controls__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+
+.route-controls__actions .button {
+  min-width: 0;
+}
+
+.route-controls__actions .button[aria-pressed="true"] {
+  border-color: var(--focus);
+  background: var(--focus);
+}
+
+.route-controls__summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0 0 16px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.route-controls__summary div {
+  padding: 8px 0;
+}
+
+.route-controls__summary dt {
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+}
+
+.route-controls__summary dd {
+  margin: 2px 0 0;
+  font-size: var(--text-md);
+  font-variant-numeric: tabular-nums;
+}
+
+.route-controls .field input[type="range"] {
+  height: auto;
+  border: 0;
+  padding: 0;
+  accent-color: var(--ink);
+}
+
+.route-controls .panel-page__caption {
+  margin: -8px 0 16px;
+}

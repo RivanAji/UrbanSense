@@ -10,6 +10,8 @@ repo = backend.parent
 zensvi_src = repo / "libs" / "ZenSVI-main" / "src"
 libs = repo / "libs"
 default_model = "segmentation-segformer-b2-cityscapes"
+# Rust ports built by `rust-anything build`; app/geometry falls back to Python when one is missing.
+rust_ports = [path.parent for path in sorted((backend / "rust").glob("*/python/*/_native*"))]
 
 hiddenimports = (
     collect_submodules("app")
@@ -18,6 +20,7 @@ hiddenimports = (
     + ["streetlevel", "streetlevel.geo", "streetlevel.exif", "zensvi", "zensvi.utils", "zensvi.utils.log", "scipy.spatial.transform"]
     + collect_submodules("osmium")
     + collect_submodules("zensvi.download")
+    + [f"{port.name}{suffix}" for port in rust_ports for suffix in ("", "._native")]
 )
 
 datas = [
@@ -38,7 +41,7 @@ excludes = [
 
 a = Analysis(
     [str(backend / "sidecar.py")],
-    pathex=[str(backend), str(zensvi_src), str(libs)],
+    pathex=[str(backend), str(zensvi_src), str(libs), *(str(port.parent) for port in rust_ports)],
     hiddenimports=hiddenimports,
     datas=datas,
     excludes=excludes,

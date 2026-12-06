@@ -5,7 +5,7 @@ import maplibregl, {
   type Map as MapLibreMap,
   type StyleSpecification
 } from "maplibre-gl";
-import type { FeatureCollection, Geometry } from "geojson";
+import type { FeatureCollection, Geometry, Position } from "geojson";
 import { MAP_STYLE_URL, URBANSENSE_API_URL, withApiToken } from "../../lib/constants";
 import type { LngLat } from "../../lib/geo";
 import type { RadiusKilometers } from "../../features/catchment/catchment.types";
@@ -92,9 +92,25 @@ type MapViewProps = {
   layers: UrbanSenseLayer[];
   focusLayer?: { layerId: string; nonce: number } | null;
   onCenterChange: (center: LngLat) => void;
+  /** While true, map clicks add route points instead of moving the center. */
+  drawingRoute?: boolean;
+  onRoutePoint?: (point: Position) => void;
+  onRouteFinish?: () => void;
+  /** A spot on the route the profile chart points at. */
+  cursor?: Position | null;
 };
 
-export function MapView({ center, radiusKilometers, layers, focusLayer, onCenterChange }: MapViewProps) {
+export function MapView({
+  center,
+  radiusKilometers,
+  layers,
+  focusLayer,
+  onCenterChange,
+  drawingRoute = false,
+  onRoutePoint,
+  onRouteFinish,
+  cursor
+}: MapViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const latestCenterChange = useRef(onCenterChange);
@@ -102,9 +118,14 @@ export function MapView({ center, radiusKilometers, layers, focusLayer, onCenter
   const initialCenter = useRef(center);
   const hoverPopup = useRef<maplibregl.Popup | null>(null);
   const [mode, setMode] = useState<"2d" | "3d">("2d");
+  const drawing = useRef(drawingRoute);
+  const routeHandlers = useRef({ onRoutePoint, onRouteFinish });
+  const cursorMarker = useRef<maplibregl.Marker | null>(null);
 
   latestCenterChange.current = onCenterChange;
   latestLayers.current = layers;
+  drawing.current = drawingRoute;
+  routeHandlers.current = { onRoutePoint, onRouteFinish };
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) {
@@ -136,6 +157,13 @@ export function MapView({ center, radiusKilometers, layers, focusLayer, onCenter
     });
 
     map.on("click", (event) => {
+      if (drawing.current) {
+        // The second click of a double-click ends the route instead of adding a duplicate point.
+        if (event.originalEvent.detail < 2) {
+          routeHandlers.current.onRoutePoint?.([event.lngLat.lng, event.lngLat.lat]);
+        }
+        return;
+      }
       const queryLayers = renderedLayerIds(map, latestLayers.current);
       const features = queryLayers.length
         ? map.queryRenderedFeatures(event.point, { layers: queryLayers })
@@ -160,7 +188,20 @@ export function MapView({ center, radiusKilometers, layers, focusLayer, onCenter
       latestCenterChange.current({ lng: event.lngLat.lng, lat: event.lngLat.lat });
     });
 
+    map.on("dblclick", (event) => {
+      if (drawing.current) {
+        event.preventDefault();
+        routeHandlers.current.onRouteFinish?.();
+      }
+    });
+
     map.on("mousemove", (event) => {
+      if (drawing.current) {
+        map.getCanvas().style.cursor = "crosshair";
+        hoverPopup.current?.remove();
+        hoverPopup.current = null;
+        return;
+      }
       const queryLayers = renderedLayerIds(map, latestLayers.current);
       if (!queryLayers.length) {
         map.getCanvas().style.cursor = "crosshair";
@@ -170,7 +211,7 @@ export function MapView({ center, radiusKilometers, layers, focusLayer, onCenter
         layers: queryLayers
       });
       const feature = features.find((item) => item.properties && (isSegmentationFeature(item.properties) || isPerceptionFeature(item.properties)))
-        ?? features.find((item) => item.properties && !item.properties.radius_km);
+        ?? features.find((item) => item.properties && !item.properties.radius_km && !item.properties.role && !item.properties.label);
       if (!feature) {
         map.getCanvas().style.cursor = "crosshair";
         hoverPopup.current?.remove();
@@ -208,12 +249,41 @@ export function MapView({ center, radiusKilometers, layers, focusLayer, onCenter
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map?.isStyleLoaded()) {
+    if (!map) return;
+    // isStyleLoaded() is false while any source is still loading, so retry once the map settles.
+    if (map.isStyleLoaded()) {
+      syncLayers(map, layers, radiusKilometers);
       return;
     }
-
-    syncLayers(map, layers, radiusKilometers);
+    const retry = () => syncLayers(map, latestLayers.current, radiusKilometers);
+    map.once("idle", retry);
+    return () => {
+      map.off("idle", retry);
+    };
   }, [layers, radiusKilometers]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (drawingRoute) map.doubleClickZoom.disable();
+    else map.doubleClickZoom.enable();
+  }, [drawingRoute]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (!cursor) {
+      cursorMarker.current?.remove();
+      cursorMarker.current = null;
+      return;
+    }
+    if (!cursorMarker.current) {
+      const element = document.createElement("div");
+      element.className = "map-view__cursor";
+      cursorMarker.current = new maplibregl.Marker({ element });
+    }
+    cursorMarker.current.setLngLat(cursor as [number, number]).addTo(map);
+  }, [cursor?.[0], cursor?.[1]]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -266,6 +336,9 @@ export function MapView({ center, radiusKilometers, layers, focusLayer, onCenter
   return (
     <div className="map-view">
       <div className="map-view__canvas" ref={containerRef} aria-label="Interactive urban sensing map" />
+      {drawingRoute ? (
+        <p className="map-view__hint" role="status">Click to add route points · double-click to finish</p>
+      ) : null}
       <div className="map-view__mode" role="radiogroup" aria-label="Map view">
         {(["2d", "3d"] as const).map((value) => (
           <button
@@ -312,33 +385,45 @@ function flattenCoordinates(coordinates: unknown): [number, number][] {
   return coordinates.flatMap((item) => flattenCoordinates(item));
 }
 
+/** `layers` arrive top-most first, as the layer panel lists them. */
 function syncLayers(map: MapLibreMap, layers: UrbanSenseLayer[], radiusKilometers: RadiusKilometers) {
   removeStaleLayers(map, layers);
+  const bottomFirst = [...layers].reverse().filter((layer) => layer.geojson);
 
-  for (const layer of layers) {
-    if (!layer.geojson) {
-      continue;
-    }
-
+  for (const layer of bottomFirst) {
     const sourceId = sourceIdFor(layer);
     const data = toFeatureCollection(layer.geojson as FeatureCollection);
     const source = map.getSource(sourceId) as GeoJSONSource | undefined;
 
     if (source) {
       source.setData(data);
-      if (layer.type === "boundary" && map.getLayer(`${sourceId}-label`)) {
-        map.setLayoutProperty(`${sourceId}-label`, "text-field", `${radiusKilometers.toFixed(2)} km`);
-      }
-      continue;
+    } else {
+      map.addSource(sourceId, { type: "geojson", data });
+      addLayerStyle(map, layer, radiusKilometers);
     }
-
-    map.addSource(sourceId, {
-      type: "geojson",
-      data
-    });
-
-    addLayerStyle(map, layer, radiusKilometers);
+    if (map.getLayer(`${sourceId}-circle`) && (layer.type === "segmentation_result" || layer.type === "perception_result")) {
+      map.setPaintProperty(`${sourceId}-circle`, "circle-color", resultColor(layer));
+    }
   }
+
+  // Stack bottom to top, then scale each paint opacity by the layer's opacity slider.
+  for (const layer of bottomFirst) {
+    for (const styleLayerId of layerLayerIds(layer)) {
+      const styleLayer = map.getLayer(styleLayerId);
+      if (!styleLayer) continue;
+      map.moveLayer(styleLayerId);
+      const base = (styleLayer.metadata as { opacity?: Record<string, number> } | undefined)?.opacity ?? {};
+      for (const [property, value] of Object.entries(base)) {
+        map.setPaintProperty(styleLayerId, property, value * (layer.opacity ?? 1));
+      }
+    }
+  }
+}
+
+function resultColor(layer: UrbanSenseLayer): ExpressionSpecification {
+  return layer.type === "perception_result"
+    ? perceptionColorExpression(layer.visualizationMetric ?? "safety")
+    : segmentationColorExpression(layer.visualizationMetric ?? "gvi");
 }
 
 function removeStaleLayers(map: MapLibreMap, layers: UrbanSenseLayer[]) {
@@ -362,6 +447,11 @@ function removeStaleLayers(map: MapLibreMap, layers: UrbanSenseLayer[]) {
   }
 }
 
+// Each style layer records its own opacity in metadata so the layer panel's slider can scale it.
+function withOpacity(opacity: Record<string, number>) {
+  return { metadata: { opacity } };
+}
+
 function addLayerStyle(map: MapLibreMap, layer: UrbanSenseLayer, radiusKilometers: RadiusKilometers) {
   const source = sourceIdFor(layer);
   const data = toFeatureCollection(layer.geojson as FeatureCollection);
@@ -371,34 +461,62 @@ function addLayerStyle(map: MapLibreMap, layer: UrbanSenseLayer, radiusKilometer
       id: `${source}-fill`,
       type: "fill",
       source,
-      paint: {
-        "fill-color": "#1b1e1d",
-        "fill-opacity": 0.04
-      }
+      paint: { "fill-color": "#1b1e1d", "fill-opacity": 0.04 },
+      ...withOpacity({ "fill-opacity": 0.04 })
     });
     map.addLayer({
       id: `${source}-outline`,
       type: "line",
       source,
-      paint: {
-        "line-color": "#1b1e1d",
-        "line-width": 2,
-        "line-dasharray": [1.2, 2.2]
-      }
+      paint: { "line-color": "#1b1e1d", "line-width": 2, "line-dasharray": [1.2, 2.2] },
+      ...withOpacity({ "line-opacity": 1 })
     });
     map.addLayer({
       id: `${source}-label`,
       type: "symbol",
       source,
       layout: {
-        "text-field": `${radiusKilometers.toFixed(2)} km`,
-        "text-anchor": "center"
+        "text-field": ["coalesce", ["get", "label"], `${radiusKilometers.toFixed(2)} km`],
+        "text-anchor": "center",
+        "text-size": 12
       },
+      paint: { "text-color": "#071118", "text-halo-color": "#ffffff", "text-halo-width": 1.4 },
+      ...withOpacity({ "text-opacity": 1 })
+    });
+    return;
+  }
+
+  if (layer.type === "route") {
+    map.addLayer({
+      id: `${source}-line`,
+      type: "line",
+      source,
+      filter: ["==", ["get", "role"], "line"],
+      layout: { "line-join": "round", "line-cap": "round" },
+      paint: { "line-color": "#2f6fb0", "line-width": 4 },
+      ...withOpacity({ "line-opacity": 0.95 })
+    });
+    map.addLayer({
+      id: `${source}-circle`,
+      type: "circle",
+      source,
+      filter: ["!=", ["get", "role"], "line"],
       paint: {
-        "text-color": "#071118",
-        "text-halo-color": "#ffffff",
-        "text-halo-width": 1.4
-      }
+        "circle-radius": ["match", ["get", "role"], "vertex", 3.5, 9],
+        "circle-color": ["match", ["get", "role"], "vertex", "#ffffff", "#2f6fb0"],
+        "circle-stroke-color": "#2f6fb0",
+        "circle-stroke-width": 2
+      },
+      ...withOpacity({ "circle-opacity": 1, "circle-stroke-opacity": 1 })
+    });
+    map.addLayer({
+      id: `${source}-label`,
+      type: "symbol",
+      source,
+      filter: ["in", ["get", "role"], ["literal", ["start", "end"]]],
+      layout: { "text-field": ["get", "label"], "text-size": 11, "text-allow-overlap": true },
+      paint: { "text-color": "#ffffff" },
+      ...withOpacity({ "text-opacity": 1 })
     });
     return;
   }
@@ -408,14 +526,14 @@ function addLayerStyle(map: MapLibreMap, layer: UrbanSenseLayer, radiusKilometer
       feature.properties?.analysis === "isochrone" || feature.properties?.analysis === "isochrone_network"
     );
     const isFigureGround = data.features.some((feature) => feature.properties?.analysis === "figure_ground");
+    const fillOpacity = isIsochrone ? 0.16 : isFigureGround ? 0.68 : 0.42;
+    const lineOpacity = isIsochrone ? 0.9 : 0.72;
     map.addLayer({
       id: `${source}-fill`,
       type: "fill",
       source,
-      paint: {
-        "fill-color": isIsochrone ? "#7c3cff" : isFigureGround ? "#111111" : "#d8d8d8",
-        "fill-opacity": isIsochrone ? 0.16 : isFigureGround ? 0.68 : 0.42
-      }
+      paint: { "fill-color": isIsochrone ? "#7c3cff" : isFigureGround ? "#111111" : "#d8d8d8", "fill-opacity": fillOpacity },
+      ...withOpacity({ "fill-opacity": fillOpacity })
     });
     map.addLayer({
       id: `${source}-line`,
@@ -424,8 +542,9 @@ function addLayerStyle(map: MapLibreMap, layer: UrbanSenseLayer, radiusKilometer
       paint: {
         "line-color": isIsochrone ? "#7c3cff" : "#202020",
         "line-width": isIsochrone ? 2.4 : 1.4,
-        "line-opacity": isIsochrone ? 0.9 : 0.72
-      }
+        "line-opacity": lineOpacity
+      },
+      ...withOpacity({ "line-opacity": lineOpacity })
     });
     return;
   }
@@ -456,18 +575,17 @@ function addLayerStyle(map: MapLibreMap, layer: UrbanSenseLayer, radiusKilometer
           1,
           "#d92323"
         ]
-      }
+      },
+      ...withOpacity({ "heatmap-opacity": 0.78 })
     });
     return;
   }
 
   const color = layer.type === "street_imagery"
     ? "#ff1f1f"
-    : layer.type === "perception_result"
-      ? perceptionColorExpression(layer.visualizationMetric ?? "safety")
-      : layer.type === "segmentation_result"
-        ? segmentationColorExpression(layer.visualizationMetric ?? "gvi")
-        : "#00d53f";
+    : layer.type === "perception_result" || layer.type === "segmentation_result"
+      ? resultColor(layer)
+      : "#00d53f";
 
   map.addLayer({
     id: `${source}-circle`,
@@ -479,7 +597,8 @@ function addLayerStyle(map: MapLibreMap, layer: UrbanSenseLayer, radiusKilometer
       "circle-opacity": 0.88,
       "circle-stroke-color": "#ffffff",
       "circle-stroke-width": 1
-    }
+    },
+    ...withOpacity({ "circle-opacity": 0.88, "circle-stroke-opacity": 1 })
   });
 }
 
@@ -493,7 +612,10 @@ function layerLayerIds(layer: UrbanSenseLayer): string[] {
     return [`${source}-fill`, `${source}-outline`, `${source}-label`];
   }
   if (layer.type === "vector") {
-    return [`${source}-line`, `${source}-fill`];
+    return [`${source}-fill`, `${source}-line`];
+  }
+  if (layer.type === "route") {
+    return [`${source}-line`, `${source}-circle`, `${source}-label`];
   }
   if (layer.type === "heatmap") {
     return [`${source}-heat`];

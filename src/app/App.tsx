@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { area } from "@turf/turf";
-import type { Feature, FeatureCollection, Geometry, MultiPolygon, Polygon } from "geojson";
+import type { Feature, FeatureCollection, Geometry, MultiPolygon, Polygon, Position } from "geojson";
 import {
   fetchProgress,
   importPhotoFolder,
@@ -12,9 +12,12 @@ import {
   type OsmSource
 } from "../api/urbansenseApi";
 import { MapView } from "../components/map-view/MapView";
-import { RadiusControl } from "../components/radius-control/RadiusControl";
+import { LayerPanel, type LayerMove } from "../components/layer-panel/LayerPanel";
+import { StudyAreaPanel, type AreaMode } from "../components/study-area/StudyAreaPanel";
+import { DEFAULT_CORRIDOR_METERS, projectOntoRoute, routeCorridor, routeFeatures, routeLengthKm, routeLine } from "../features/route/route.utils";
+import { RouteProfile, type ProfileRow, type ProfileSample } from "../components/route-profile/RouteProfile";
 import type { RadiusKilometers } from "../features/catchment/catchment.types";
-import { calculateCatchmentMetrics, createCatchmentCircle } from "../features/catchment/catchment.utils";
+import { createCatchmentCircle } from "../features/catchment/catchment.utils";
 import { calculateFigureGroundMetrics, clipToSite } from "../features/figure-ground/figureGround.utils";
 import type { FigureGroundMetrics } from "../features/figure-ground/figureGround.types";
 import type {
@@ -86,7 +89,7 @@ type ReportMetric = {
 };
 
 const leftTools: Array<{ id: LeftTool; label: string; icon: IconName }> = [
-  { id: "radius", label: "Radius", icon: "radius" },
+  { id: "radius", label: "Study area", icon: "radius" },
   { id: "layers", label: "Layers", icon: "layers" },
   { id: "report", label: "Report", icon: "report" },
   { id: "download", label: "Download", icon: "download" }
@@ -107,9 +110,17 @@ const perceptionOptions: Array<{ value: PerceptionMetric; label: string }> = [
 function App() {
   const [center, setCenter] = useState<LngLat>(DEFAULT_CENTER);
   const [radiusKilometers, setRadiusKilometers] = useState<RadiusKilometers>(DEFAULT_RADIUS_KILOMETERS);
+  const [areaMode, setAreaMode] = useState<AreaMode>("radius");
+  const [route, setRoute] = useState<Position[]>([]);
+  const [drawingRoute, setDrawingRoute] = useState(false);
+  const [corridorMeters, setCorridorMeters] = useState(DEFAULT_CORRIDOR_METERS);
+  const [profileCursor, setProfileCursor] = useState<Position | null>(null);
   const [leftTool, setLeftTool] = useState<LeftTool>("radius");
   const [analysisView, setAnalysisView] = useState<AnalysisView>("home");
   const [analysisOpen, setAnalysisOpen] = useState(true);
+  const [toolsOpen, setToolsOpen] = useState(true);
+  // Layer ids top-most first; a layer not listed yet (just added) goes on top.
+  const [layerOrder, setLayerOrder] = useState<string[]>(["route", "boundary"]);
   const [processingStatus, setProcessingStatus] = useState<ProcessingStatus>("Idle");
   const [progressPercent, setProgressPercent] = useState(0);
   const [processingDetail, setProcessingDetail] = useState("");
@@ -125,7 +136,7 @@ function App() {
   const [apiKey, setApiKey] = useState("");
   const [rememberApiKey, setRememberApiKey] = useState(false);
   const [viewSettings, setViewSettings] = useState<ViewSettings>(DEFAULT_VIEW);
-  const [segmentationMetric, setSegmentationMetric] = useState<SegmentationMetric>("gvi");
+  const [segmentationMetrics, setSegmentationMetrics] = useState<SegmentationMetric[]>([...SEGMENTATION_METRICS]);
   const [perceptionMetric, setPerceptionMetric] = useState<PerceptionMetric>("safety");
   useEffect(() => {
     window.urbansenseDesktop?.getSecret("mapillary_api_key").then((saved) => {
@@ -147,10 +158,14 @@ function App() {
     () => createCatchmentCircle(center, radiusKilometers),
     [center, radiusKilometers]
   );
-  const catchmentMetrics = useMemo(
-    () => calculateCatchmentMetrics(catchmentCircle, radiusKilometers),
-    [catchmentCircle, radiusKilometers]
-  );
+  // The study area every OSM download and the solid / void analysis use: the circle, or the route corridor.
+  const studyArea = useMemo<Feature<Polygon | MultiPolygon>>(() => {
+    const corridor = areaMode === "route" ? routeCorridor(route, corridorMeters) : null;
+    if (corridor) {
+      return { ...corridor, properties: { label: `${routeLengthKm(route).toFixed(2)} km route`, corridor_m: corridorMeters } };
+    }
+    return { ...catchmentCircle, properties: { ...catchmentCircle.properties, label: `${radiusKilometers.toFixed(2)} km` } };
+  }, [areaMode, route, corridorMeters, catchmentCircle, radiusKilometers]);
   const [layerOverrides, setLayerOverrides] = useState<Record<string, Partial<UrbanSenseLayer>>>({});
   const [dynamicLayers, setDynamicLayers] = useState<UrbanSenseLayer[]>([]);
 
@@ -163,26 +178,80 @@ function App() {
         status: "TEMP",
         visible: true,
         source: "generated",
-        geojson: { type: "FeatureCollection", features: [catchmentCircle] },
+        geojson: { type: "FeatureCollection", features: [studyArea] },
         createdAt: new Date(0).toISOString()
-      }
+      },
+      ...(areaMode === "route" && route.length
+        ? [{
+            id: "route",
+            name: "Route",
+            type: "route" as const,
+            status: "TEMP" as const,
+            visible: true,
+            source: "generated" as const,
+            geojson: routeFeatures(route),
+            createdAt: new Date(0).toISOString()
+          }]
+        : [])
     ],
-    [catchmentCircle]
+    [studyArea, areaMode, route]
   );
 
-  const layers = useMemo<UrbanSenseLayer[]>(
-    () =>
-      [...baseLayers, ...dynamicLayers]
-        .filter((layer) => layerOverrides[layer.id]?.geojson !== null)
-        .map((layer) => ({ ...layer, ...layerOverrides[layer.id] })),
-    [baseLayers, dynamicLayers, layerOverrides]
-  );
+  const layers = useMemo<UrbanSenseLayer[]>(() => {
+    const rank = (id: string) => layerOrder.indexOf(id);
+    return [...dynamicLayers, ...baseLayers]
+      .filter((layer) => layerOverrides[layer.id]?.geojson !== null)
+      .map((layer, index) => ({ layer: { ...layer, ...layerOverrides[layer.id] }, index }))
+      .sort((a, b) => rank(a.layer.id) - rank(b.layer.id) || a.index - b.index)
+      .map(({ layer }) => layer);
+  }, [baseLayers, dynamicLayers, layerOverrides, layerOrder]);
 
   const visibleLayers = useMemo(() => layers.filter((layer) => layer.visible), [layers]);
   const boundaryLayers = layers.filter((layer) => layer.type === "boundary");
   const pointLayers = layers.filter((layer) => layer.type === "point_sample");
   const lineLayers = layers.filter((layer) => hasLineGeometry(layer.geojson) && !isIsochroneLayer(layer));
   const imageryLayers = layers.filter((layer) => layer.type === "street_imagery");
+  // Route profile: result points near the route, ordered A to B.
+  const routeProfile = useMemo(() => {
+    const line = areaMode === "route" ? routeLine(route) : null;
+    if (!line) return null;
+    const segLayer = layers.find((layer) => layer.type === "segmentation_result");
+    const perLayer = layers.find((layer) => layer.type === "perception_result");
+    if (!segLayer && !perLayer) return null;
+    const rows: ProfileRow[] = [];
+    const byKey = new Map<string, ProfileSample>();
+    const maxOffset = Math.max(corridorMeters * 1.5, 25);
+    const collect = (layer: UrbanSenseLayer | undefined, keys: string[]) => {
+      for (const feature of toFeatureCollection(layer?.geojson ?? null).features) {
+        if (feature.geometry?.type !== "Point") continue;
+        const coordinate = feature.geometry.coordinates;
+        const { km, offsetMeters } = projectOntoRoute(line, coordinate);
+        if (offsetMeters > maxOffset) continue;
+        const id = coordinate.map((value) => value.toFixed(6)).join(",");
+        const sample = byKey.get(id) ?? { km, coordinate, values: {} };
+        for (const key of keys) {
+          const value = Number(feature.properties?.[key]);
+          if (feature.properties?.[key] != null && Number.isFinite(value)) sample.values[key] = value;
+        }
+        byKey.set(id, sample);
+      }
+    };
+    if (segLayer) {
+      const metrics = segLayer.segmentationMetrics ?? SEGMENTATION_METRICS;
+      collect(segLayer, metrics);
+      for (const chip of SEGMENTATION_CHIPS.filter((item) => metrics.includes(item.metric))) {
+        rows.push({ key: chip.metric, label: chip.label, color: chip.color, scale: (v) => v, format: (v) => `${(v * 100).toFixed(0)}%` });
+      }
+    }
+    if (perLayer) {
+      collect(perLayer, PERCEPTION_ROWS.map((row) => row.key));
+      // Perception scores run 1 to 9.
+      for (const row of PERCEPTION_ROWS) rows.push({ ...row, scale: (v) => (v - 1) / 8, format: (v) => v.toFixed(1) });
+    }
+    const samples = [...byKey.values()].sort((a, b) => a.km - b.km);
+    return samples.length ? { lengthKm: routeLengthKm(route), samples, rows } : null;
+  }, [areaMode, route, layers, corridorMeters]);
+
   const heatmapInputLayers = layers.filter((layer) => layer.type === "segmentation_result" || layer.type === "perception_result");
   const buildingLayers = layers.filter((layer) => isBuildingLayer(layer));
   const resultLayers = layers.filter(
@@ -251,6 +320,28 @@ function App() {
         visible: current[layerId]?.visible === false
       }
     }));
+  }
+
+  function overrideLayer(layerId: string, patch: Partial<UrbanSenseLayer>) {
+    setLayerOverrides((current) => ({ ...current, [layerId]: { ...current[layerId], ...patch } }));
+  }
+
+  function moveLayer(layerId: string, move: LayerMove) {
+    const ids = layers.map((layer) => layer.id).filter((id) => id !== layerId);
+    const from = layers.findIndex((layer) => layer.id === layerId);
+    const to = move === "top" ? 0 : move === "bottom" ? ids.length : move === "up" ? Math.max(0, from - 1) : Math.min(ids.length, from + 1);
+    ids.splice(to, 0, layerId);
+    setLayerOrder(ids);
+  }
+
+  function reorderLayer(layerId: string, beforeLayerId: string | null) {
+    const ids = layers.map((layer) => layer.id).filter((id) => id !== layerId);
+    const target = beforeLayerId ? ids.indexOf(beforeLayerId) : -1;
+    const from = layers.findIndex((layer) => layer.id === layerId);
+    // Dragging down drops below the target, dragging up drops above it.
+    const to = target < 0 ? ids.length : target + (from <= target ? 1 : 0);
+    ids.splice(to, 0, layerId);
+    setLayerOrder(ids);
   }
 
   function zoomToLayer(layerId: string) {
@@ -413,6 +504,46 @@ function App() {
     finishProcessing();
   }
 
+  function handleRouteSamplePoints() {
+    const line = routeLine(route);
+    if (!line) {
+      setError("Draw a route with at least two points first.");
+      return;
+    }
+    setError(null);
+    const geojson = generatePointsAlongLines({ type: "FeatureCollection", features: [line] }, pointSpacingMeters);
+    for (const feature of geojson.features) {
+      feature.properties = { ...feature.properties, sample_id: String(feature.properties?.sample_id).replace("GL", "RT"), source_layer: "route" };
+    }
+    const layerId = `route_points_${Date.now()}`;
+    upsertLayer({
+      id: layerId,
+      name: `Route Sample Points (${pointSpacingMeters} m)`,
+      type: "point_sample",
+      status: "TEMP",
+      visible: true,
+      source: "analysis",
+      geojson,
+      createdAt: new Date().toISOString()
+    });
+    setSelectedLayerId(layerId);
+    setReport((current) => ({ ...current, pointCount: geojson.features.length }));
+  }
+
+  function adoptLineLayerAsRoute(layerId: string) {
+    const layer = lineLayers.find((item) => item.id === layerId);
+    const geometry = layer ? toFeatureCollection(layer.geojson).features.find((feature) => feature.geometry?.type.endsWith("LineString"))?.geometry : undefined;
+    const coordinates = geometry?.type === "LineString" ? geometry.coordinates : geometry?.type === "MultiLineString" ? geometry.coordinates[0] : undefined;
+    if (!coordinates || coordinates.length < 2) {
+      setError("That layer has no line to follow.");
+      return;
+    }
+    setError(null);
+    setDrawingRoute(false);
+    setRoute(coordinates);
+    zoomToLayer("route");
+  }
+
   function handleGenerateHeatmap() {
     const inputLayer = heatmapInputLayers.find((layer) => layer.id === selectedLayerId) ?? heatmapInputLayers[0];
     if (!inputLayer?.geojson) {
@@ -486,8 +617,8 @@ function App() {
     setError(null);
     beginProcessing("Preparing temporary files", "Solid / void from OSM buildings");
     const buildingCollection = toFeatureCollection(inputLayer.geojson);
-    const clipped = clipToSite(buildingCollection.features as Feature<Polygon | MultiPolygon>[], catchmentCircle);
-    const metrics = calculateFigureGroundMetrics(clipped, area(catchmentCircle));
+    const clipped = clipToSite(buildingCollection.features as Feature<Polygon | MultiPolygon>[], studyArea);
+    const metrics = calculateFigureGroundMetrics(clipped, area(studyArea));
     const solidPercent = metrics.solidPercent;
     const features = clipped.map((feature) => ({
       ...feature,
@@ -527,7 +658,7 @@ function App() {
     }
 
     setError(null);
-    beginProcessing("Running segmentation", `${segmentationMetric.toUpperCase()} from ${inputLayer.name}`);
+    beginProcessing("Running segmentation", `${segmentationMetrics.map((metric) => metric.toUpperCase()).join(" + ")} from ${inputLayer.name}`);
     try {
       const response = await withLiveProgress((taskId) => runSegmentation(inputLayer.jobId ?? "mock_job", inputLayer.id, taskId));
       addSegmentationLayer(response.results_geojson, response.summary as SegmentationSummary, response.job_id);
@@ -538,10 +669,28 @@ function App() {
     }
   }
 
-  function addSegmentationLayer(geojson: FeatureCollection, summary: SegmentationSummary, jobId?: string) {
+  function addSegmentationLayer(result: FeatureCollection, summary: SegmentationSummary, jobId?: string) {
+    // One model pass labels every class; keep only the indexes the user asked for.
+    const metrics = segmentationMetrics;
+    const all = metrics.length === SEGMENTATION_METRICS.length;
+    const dropped = SEGMENTATION_METRICS.filter((metric) => !metrics.includes(metric));
+    const geojson: FeatureCollection = {
+      ...result,
+      features: result.features.map((feature) => {
+        const properties = { ...feature.properties };
+        for (const metric of dropped) delete properties[metric];
+        if (!all) delete properties.other;
+        return { ...feature, properties };
+      })
+    };
+    const metricType = geojson.features[0]?.properties?.metric_type;
     upsertLayer({
       id: `segmentation_${Date.now()}`,
-      name: `${segmentationLabel(segmentationMetric, geojson.features[0]?.properties?.metric_type)} Result`,
+      name: all
+        ? "All View Indexes Result"
+        : metrics.length === 1
+          ? `${segmentationLabel(metrics[0], metricType)} Result`
+          : `${metrics.map((metric) => metric.toUpperCase()).join(" + ")} Result`,
       type: "segmentation_result",
       status: "RESULT",
       visible: true,
@@ -549,7 +698,8 @@ function App() {
       geojson,
       createdAt: new Date().toISOString(),
       jobId,
-      visualizationMetric: segmentationMetric
+      visualizationMetric: metrics[0],
+      segmentationMetrics: metrics
     });
     setReport((current) => ({
       ...current,
@@ -557,6 +707,7 @@ function App() {
       processedCount: summary.count,
       failedCount: summary.failed_count ?? current.failedCount,
       segmentation: normalizeSegmentationSummary(summary),
+      segmentationMetrics: metrics,
       segmentationSamples: extractSegmentationSamples(geojson)
     }));
     finishProcessing();
@@ -645,7 +796,7 @@ function App() {
   }
 
   return (
-    <main className={`app-shell ${analysisOpen ? "" : "app-shell--analysis-collapsed"}`}>
+    <main className={`app-shell ${analysisOpen ? "" : "app-shell--analysis-collapsed"} ${toolsOpen ? "" : "app-shell--tools-collapsed"}`}>
       <header className={`app-header app-header--${window.urbansenseDesktop?.platform ?? "web"}`}>
         <div className="app-header__brand">
           <span className="app-header__mark" aria-hidden="true" />
@@ -655,22 +806,48 @@ function App() {
 
       <section className="app-workspace">
         <aside className="left-panel" aria-label="UrbanSense tools">
-          <ToolTabs activeTool={leftTool} onChange={setLeftTool} />
+          <ToolTabs activeTool={leftTool} onChange={setLeftTool} onHide={() => setToolsOpen(false)} />
           <div className="left-panel__content">
             {leftTool === "radius" ? (
-              <RadiusPanel
+              <StudyAreaPanel
+                mode={areaMode}
+                onModeChange={(mode) => {
+                  setAreaMode(mode);
+                  if (mode === "radius") setDrawingRoute(false);
+                }}
                 radiusKilometers={radiusKilometers}
                 onRadiusChange={setRadiusKilometers}
+                route={route}
+                drawing={drawingRoute}
+                onDrawingChange={setDrawingRoute}
+                onUndoPoint={() => setRoute((current) => current.slice(0, -1))}
+                onClearRoute={() => {
+                  setRoute([]);
+                  setDrawingRoute(false);
+                }}
+                corridorMeters={corridorMeters}
+                onCorridorChange={setCorridorMeters}
+                spacingMeters={pointSpacingMeters}
+                onSpacingChange={setPointSpacingMeters}
+                onSamplePoints={handleRouteSamplePoints}
+                lineLayers={lineLayers.filter((layer) => layer.type !== "route")}
+                onUseLineLayer={adoptLineLayerAsRoute}
               />
             ) : null}
             {leftTool === "layers" ? (
-              <LayersPanel
+              <LayerPanel
                 layers={layers}
+                legendFor={layerLegend}
                 onToggle={toggleLayer}
                 onDelete={deleteLayer}
                 onZoom={zoomToLayer}
+                onOpacity={(layerId, opacity) => overrideLayer(layerId, { opacity })}
+                onMove={moveLayer}
+                onReorder={reorderLayer}
+                onStyleMetric={(layerId, metric) => overrideLayer(layerId, { visualizationMetric: metric })}
                 onUploadCsv={(file) => void handleUploadCsv(file)}
                 onUploadGeoJson={(file) => void handleUploadGeoJson(file)}
+                icons={{ zoom: <Icon name="zoom" />, eye: <Icon name="eye" />, eyeOff: <Icon name="eyeOff" />, trash: <Icon name="trash" />, plus: <Icon name="plus" /> }}
               />
             ) : null}
             {leftTool === "report" ? <ReportPanel report={report} /> : null}
@@ -678,13 +855,20 @@ function App() {
           </div>
         </aside>
 
+        <div className="map-column">
         <MapView
           center={center}
           radiusKilometers={radiusKilometers}
           layers={visibleLayers}
           focusLayer={focusLayer}
           onCenterChange={setCenter}
+          drawingRoute={areaMode === "route" && drawingRoute}
+          onRoutePoint={(point) => setRoute((current) => [...current, point])}
+          onRouteFinish={() => setDrawingRoute(false)}
+          cursor={profileCursor}
         />
+        {routeProfile ? <RouteProfile {...routeProfile} onCursor={setProfileCursor} /> : null}
+        </div>
 
         <aside className={`analysis-panel ${analysisOpen ? "" : "analysis-panel--collapsed"}`} aria-label="Analysis panel">
           <div className="analysis-panel__title">
@@ -699,7 +883,7 @@ function App() {
             </button>
           </div>
           {analysisOpen && error ? <p className="analysis-panel__error" role="status">{error}</p> : null}
-            {analysisOpen && analysisView === "home" ? <AnalysisHome onNavigate={setAnalysisView} onSegmentationMetric={setSegmentationMetric} onPerceptionMetric={setPerceptionMetric} /> : null}
+            {analysisOpen && analysisView === "home" ? <AnalysisHome onNavigate={setAnalysisView} onSegmentationMetric={(metric) => setSegmentationMetrics([metric])} onPerceptionMetric={setPerceptionMetric} /> : null}
           {analysisOpen && analysisView === "osm" ? (
             <ProviderPanel
               title="OpenStreetMap"
@@ -778,8 +962,8 @@ function App() {
               layers={imageryLayers}
               selectedLayerId={selectedLayerId}
               setSelectedLayerId={setSelectedLayerId}
-              segmentationMetric={segmentationMetric}
-              setSegmentationMetric={setSegmentationMetric}
+              segmentationMetrics={segmentationMetrics}
+              setSegmentationMetrics={setSegmentationMetrics}
               onRun={() => void handleSegmentation()}
               onBack={() => setAnalysisView("home")}
             />
@@ -829,6 +1013,16 @@ function App() {
             />
           ) : null}
         </aside>
+        {!toolsOpen ? (
+          <button
+            className="tools-panel__floating-toggle"
+            type="button"
+            aria-label="Show tools panel"
+            onClick={() => setToolsOpen(true)}
+          >
+            <Icon name="layers" />
+          </button>
+        ) : null}
         {!analysisOpen ? (
           <button
             className="analysis-panel__floating-toggle"
@@ -857,7 +1051,7 @@ function App() {
   );
 }
 
-function ToolTabs({ activeTool, onChange }: { activeTool: LeftTool; onChange: (tool: LeftTool) => void }) {
+function ToolTabs({ activeTool, onChange, onHide }: { activeTool: LeftTool; onChange: (tool: LeftTool) => void; onHide: () => void }) {
   return (
     <nav className="tool-tabs" aria-label="Primary tools">
       {leftTools.map((tool) => (
@@ -872,126 +1066,10 @@ function ToolTabs({ activeTool, onChange }: { activeTool: LeftTool; onChange: (t
           <Icon name={tool.icon} />
         </button>
       ))}
+      <button className="tool-tabs__button" type="button" aria-label="Hide tools panel" title="Hide panel" onClick={onHide}>
+        <Icon name="panel" />
+      </button>
     </nav>
-  );
-}
-
-function RadiusPanel({
-  radiusKilometers,
-  onRadiusChange
-}: {
-  radiusKilometers: RadiusKilometers;
-  onRadiusChange: (radiusKilometers: RadiusKilometers) => void;
-}) {
-  return (
-    <section className="panel-page" aria-labelledby="radius-heading">
-      <h1 id="radius-heading">Radius</h1>
-      <p>
-        Radius defines the analysis area around a selected center point. UrbanSense uses this area to search for
-        available street-level imagery and generate temporary sample points for analysis.
-      </p>
-      <RadiusControl radiusKilometers={radiusKilometers} onRadiusChange={onRadiusChange} />
-    </section>
-  );
-}
-
-function LayersPanel({
-  layers,
-  onToggle,
-  onDelete,
-  onZoom,
-  onUploadCsv,
-  onUploadGeoJson
-}: {
-  layers: UrbanSenseLayer[];
-  onToggle: (layerId: string) => void;
-  onDelete: (layerId: string) => void;
-  onZoom: (layerId: string) => void;
-  onUploadCsv: (file: File) => void;
-  onUploadGeoJson: (file: File) => void;
-}) {
-  const [showAdd, setShowAdd] = useState(false);
-  const csvInputRef = useRef<HTMLInputElement | null>(null);
-  const geoJsonInputRef = useRef<HTMLInputElement | null>(null);
-
-  return (
-    <section className="panel-page" aria-labelledby="layers-heading">
-      <div className="panel-page__heading">
-        <h1 id="layers-heading">Layers</h1>
-        <button className="button button--small" type="button" onClick={() => setShowAdd((value) => !value)}>
-          <Icon name="plus" /> Add
-        </button>
-      </div>
-      {showAdd ? (
-        <div className="upload-menu" role="group" aria-label="Add layer">
-          <button className="upload-menu__button" type="button" onClick={() => csvInputRef.current?.click()}>
-            Upload CSV
-          </button>
-          <button className="upload-menu__button" type="button" onClick={() => geoJsonInputRef.current?.click()}>
-            Upload GeoJSON
-          </button>
-          <input
-            ref={csvInputRef}
-            accept=".csv,text/csv"
-            type="file"
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              if (file) {
-                onUploadCsv(file);
-                setShowAdd(false);
-              }
-              event.target.value = "";
-            }}
-          />
-          <input
-            ref={geoJsonInputRef}
-            accept=".geojson,.json,application/geo+json,application/json"
-            type="file"
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              if (file) {
-                onUploadGeoJson(file);
-                setShowAdd(false);
-              }
-              event.target.value = "";
-            }}
-          />
-        </div>
-      ) : null}
-      <div className="layer-list">
-        {layers.map((layer) => {
-          const legend = layerLegend(layer);
-          return (
-            <div className="layer-row" key={layer.id}>
-              <span
-                className={`layer-row__symbol layer-row__symbol--${legend.kind}`}
-                style={{ "--layer-color": legend.color, "--layer-fill": legend.fill } as CSSProperties}
-                aria-hidden="true"
-              />
-              <span className="layer-row__name">
-                {layer.name}
-                <small>{layer.status}</small>
-              </span>
-              <button className="layer-row__action" type="button" aria-label={`Zoom to ${layer.name}`} onClick={() => onZoom(layer.id)}>
-                <Icon name="zoom" />
-              </button>
-              <button
-                className="layer-row__action"
-                type="button"
-                aria-label={`${layer.visible ? "Hide" : "Show"} ${layer.name}`}
-                aria-pressed={layer.visible}
-                onClick={() => onToggle(layer.id)}
-              >
-                <Icon name={layer.visible ? "eye" : "eyeOff"} />
-              </button>
-              <button className="layer-row__action" type="button" aria-label={`Delete ${layer.name}`} onClick={() => onDelete(layer.id)}>
-                <Icon name="trash" />
-              </button>
-            </div>
-          );
-        })}
-      </div>
-    </section>
   );
 }
 
@@ -1012,8 +1090,10 @@ function ReportPanel({ report }: { report: AnalysisReport }) {
         <>
           <h2>Segmentation</h2>
           <ResultInfographics
-            defaultMetric="gvi"
-            metrics={segmentationReportMetrics(segmentation)}
+            defaultMetric={report.segmentationMetrics?.[0] ?? "gvi"}
+            metrics={segmentationReportMetrics(segmentation).filter(
+              (metric) => !report.segmentationMetrics || report.segmentationMetrics.length === SEGMENTATION_METRICS.length || report.segmentationMetrics.includes(metric.key as SegmentationMetric)
+            )}
             samples={report.segmentationSamples ?? []}
             unitLabel="images"
           />
@@ -1590,8 +1670,8 @@ function AnalysisRunPanel({
   layers,
   selectedLayerId,
   setSelectedLayerId,
-  segmentationMetric,
-  setSegmentationMetric,
+  segmentationMetrics,
+  setSegmentationMetrics,
   perceptionMetric,
   setPerceptionMetric,
   onRun,
@@ -1602,8 +1682,8 @@ function AnalysisRunPanel({
   layers: UrbanSenseLayer[];
   selectedLayerId: string;
   setSelectedLayerId: (layerId: string) => void;
-  segmentationMetric?: SegmentationMetric;
-  setSegmentationMetric?: (metric: SegmentationMetric) => void;
+  segmentationMetrics?: SegmentationMetric[];
+  setSegmentationMetrics?: (metrics: SegmentationMetric[]) => void;
   perceptionMetric?: PerceptionMetric;
   setPerceptionMetric?: (metric: PerceptionMetric) => void;
   onRun: () => void;
@@ -1614,16 +1694,8 @@ function AnalysisRunPanel({
       <DetailHeader title={title} onBack={onBack} />
       <div className="analysis-detail__body">
         <LayerSelect label={label} layers={layers} selectedLayerId={selectedLayerId} setSelectedLayerId={setSelectedLayerId} />
-        {segmentationMetric && setSegmentationMetric ? (
-          <label className="field">
-            <span>Index Layer</span>
-            <select value={segmentationMetric} onChange={(event) => setSegmentationMetric(event.target.value as SegmentationMetric)}>
-              <option value="gvi">Green View Index</option>
-              <option value="svi">Sky View Index</option>
-              <option value="bvi">Building View Index</option>
-              <option value="rvi">Road View Index</option>
-            </select>
-          </label>
+        {segmentationMetrics && setSegmentationMetrics ? (
+          <SegmentationMetricPicker value={segmentationMetrics} onChange={setSegmentationMetrics} />
         ) : null}
         {perceptionMetric && setPerceptionMetric ? (
           <label className="field">
@@ -1640,6 +1712,58 @@ function AnalysisRunPanel({
         {!layers.length ? <p className="panel-page__caption">Prepare a temporary street-view imagery layer first.</p> : null}
       </div>
     </div>
+  );
+}
+
+const SEGMENTATION_METRICS: SegmentationMetric[] = ["gvi", "svi", "bvi", "rvi"];
+const PERCEPTION_ROWS: Array<{ key: PerceptionMetric; label: string; color: string }> = [
+  { key: "safety", label: "Safety", color: "#5b6bb0" },
+  { key: "lively", label: "Lively", color: "#c27b2c" },
+  { key: "wealthy", label: "Wealthy", color: "#8a6a2f" },
+  { key: "beautiful", label: "Beautiful", color: "#a0527a" },
+  { key: "boring", label: "Boring", color: "#7d7f84" },
+  { key: "depressing", label: "Depressing", color: "#4a4d55" }
+];
+const SEGMENTATION_CHIPS: Array<{ metric: SegmentationMetric; label: string; color: string }> = [
+  { metric: "gvi", label: "Green", color: "#4c8c55" },
+  { metric: "svi", label: "Sky", color: "#3f7fae" },
+  { metric: "bvi", label: "Building", color: "#a0715a" },
+  { metric: "rvi", label: "Road", color: "#62656c" }
+];
+
+function SegmentationMetricPicker({ value, onChange }: { value: SegmentationMetric[]; onChange: (metrics: SegmentationMetric[]) => void }) {
+  const all = value.length === SEGMENTATION_METRICS.length;
+  const toggle = (metric: SegmentationMetric) => {
+    const next = value.includes(metric) ? value.filter((item) => item !== metric) : [...value, metric];
+    // Keep at least one index, in a fixed order.
+    if (next.length) onChange(SEGMENTATION_METRICS.filter((item) => next.includes(item)));
+  };
+  return (
+    <fieldset className="choice-field">
+      <legend>Indexes to keep</legend>
+      <div className="chip-group">
+        <button className="chip" type="button" aria-pressed={all} onClick={() => onChange([...SEGMENTATION_METRICS])}>
+          All
+        </button>
+        {SEGMENTATION_CHIPS.map(({ metric, label, color }) => (
+          <button
+            key={metric}
+            className="chip"
+            type="button"
+            aria-pressed={!all && value.includes(metric)}
+            style={{ "--chip-color": color } as CSSProperties}
+            onClick={() => (all ? onChange([metric]) : toggle(metric))}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <p className="panel-page__caption">
+        {all
+          ? "Green, sky, building and road view indexes, plus everything else."
+          : `Keeps ${value.map((metric) => metric.toUpperCase()).join(", ")} only. The model reads each image once either way, so picking fewer is not faster; it keeps the result and export focused.`}
+      </p>
+    </fieldset>
   );
 }
 

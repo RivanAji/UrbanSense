@@ -22,7 +22,7 @@ describe("App shell", () => {
 
     expect(screen.getByText("Boundary")).toBeInTheDocument();
     expect(screen.queryByText("Point Sample Data")).not.toBeInTheDocument();
-    expect(screen.getAllByText("TEMP").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByLabelText("Opacity of Boundary")).toBeInTheDocument();
   });
 
   it("requires temporary imagery before segmentation", () => {
