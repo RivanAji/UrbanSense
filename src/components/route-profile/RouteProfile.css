@@ -133,3 +133,14 @@
   width: 1px;
   background: var(--ink);
 }
+
+.route-profile__group {
+  margin: 10px 0 2px;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  color: var(--ink-muted);
+}
+
+.route-profile__group:first-child {
+  margin-top: 0;
+}

@@ -1,4 +1,4 @@
-import { useMemo, useState, type CSSProperties, type MouseEvent } from "react";
+import { Fragment, useMemo, useState, type CSSProperties, type MouseEvent } from "react";
 import type { Position } from "geojson";
 import "./RouteProfile.css";
 
@@ -10,6 +10,8 @@ export type ProfileSample = {
 
 export type ProfileRow = {
   key: string;
+  /** Heading the row sits under, so the panel reads as the map's legend. */
+  group?: string;
   label: string;
   color: string;
   /** Turns a raw value into 0–1 for the band thickness. */
@@ -72,15 +74,18 @@ export function RouteProfile({ lengthKm, samples, rows, onCursor }: RouteProfile
       </header>
       {open ? (
         <div className="route-profile__body">
-          {rows.map((row) => {
+          {rows.map((row, index) => {
             const points = samples
               .filter((sample) => typeof sample.values[row.key] === "number")
               .map((sample) => ({ x: (sample.km / span) * 1000, v: row.scale(sample.values[row.key]) }));
             const mean = points.length
               ? samples.reduce((sum, sample) => sum + (sample.values[row.key] ?? 0), 0) / points.length
               : undefined;
+            const heading = row.group && row.group !== rows[index - 1]?.group ? row.group : null;
             return (
-              <div className="route-profile__row" key={row.key} style={{ "--row-color": row.color } as CSSProperties}>
+              <Fragment key={row.key}>
+                {heading ? <p className="route-profile__group">{heading}</p> : null}
+              <div className="route-profile__row" style={{ "--row-color": row.color } as CSSProperties}>
                 <span className="route-profile__label">{row.label}</span>
                 <svg viewBox={`0 0 1000 ${ROW_HEIGHT}`} preserveAspectRatio="none" aria-hidden="true">
                   <line x1="0" x2="1000" y1={ROW_HEIGHT / 2} y2={ROW_HEIGHT / 2} className="route-profile__axis" />
@@ -90,6 +95,7 @@ export function RouteProfile({ lengthKm, samples, rows, onCursor }: RouteProfile
                   {mean === undefined ? "–" : row.format(mean)}
                 </span>
               </div>
+              </Fragment>
             );
           })}
           <div className="route-profile__ruler" aria-hidden="true">

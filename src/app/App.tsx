@@ -128,6 +128,12 @@ const perceptionOptions: Array<{ value: PerceptionMetric; label: string }> = [
   { value: "depressing", label: "Depressing" }
 ];
 
+const LEFT_WIDTH_KEY = "urbansense.leftWidth";
+const LEFT_WIDTH_MIN = 220;
+const LEFT_WIDTH_MAX = 560;
+
+const clampLeftWidth = (width: number) => Math.min(LEFT_WIDTH_MAX, Math.max(LEFT_WIDTH_MIN, Math.round(width)));
+
 function App() {
   const [center, setCenter] = useState<LngLat>(DEFAULT_CENTER);
   const [radiusKilometers, setRadiusKilometers] = useState<RadiusKilometers>(DEFAULT_RADIUS_KILOMETERS);
@@ -137,6 +143,11 @@ function App() {
   const [corridorMeters, setCorridorMeters] = useState(DEFAULT_CORRIDOR_METERS);
   const [profileCursor, setProfileCursor] = useState<Position | null>(null);
   const [leftTool, setLeftTool] = useState<LeftTool>("radius");
+  const [leftWidth, setLeftWidth] = useState(() => clampLeftWidth(Number(globalThis.localStorage?.getItem(LEFT_WIDTH_KEY)) || 280));
+
+  useEffect(() => {
+    globalThis.localStorage?.setItem(LEFT_WIDTH_KEY, String(leftWidth));
+  }, [leftWidth]);
   const [analysisView, setAnalysisView] = useState<AnalysisView>("home");
   const [analysisOpen, setAnalysisOpen] = useState(true);
   const [toolsOpen, setToolsOpen] = useState(true);
@@ -236,14 +247,17 @@ function App() {
   const routeProfile = useMemo(() => {
     const line = areaMode === "route" ? routeLine(route) : null;
     if (!line) return null;
-    const segLayer = layers.find((layer) => layer.type === "segmentation_result");
-    const perLayer = layers.find((layer) => layer.type === "perception_result");
-    if (!segLayer && !perLayer) return null;
+    // The panel reads as the route's legend: only layers switched on contribute rows.
+    const shown = layers.filter(
+      (layer) => layer.visible && (layer.type === "segmentation_result" || layer.type === "perception_result")
+    );
+    if (!shown.length) return null;
     const rows: ProfileRow[] = [];
     const byKey = new Map<string, ProfileSample>();
     const maxOffset = Math.max(corridorMeters * 1.5, 25);
-    const collect = (layer: UrbanSenseLayer | undefined, keys: string[]) => {
-      for (const feature of toFeatureCollection(layer?.geojson ?? null).features) {
+    // Two layers can carry the same metric, so a sample keeps each layer's value apart.
+    const collect = (layer: UrbanSenseLayer, keys: string[]) => {
+      for (const feature of toFeatureCollection(layer.geojson).features) {
         if (feature.geometry?.type !== "Point") continue;
         const coordinate = feature.geometry.coordinates;
         const { km, offsetMeters } = projectOntoRoute(line, coordinate);
@@ -252,27 +266,37 @@ function App() {
         const sample = byKey.get(id) ?? { km, coordinate, values: {} };
         for (const key of keys) {
           const value = Number(feature.properties?.[key]);
-          if (feature.properties?.[key] != null && Number.isFinite(value)) sample.values[key] = value;
+          if (feature.properties?.[key] != null && Number.isFinite(value)) sample.values[`${layer.id}:${key}`] = value;
         }
         byKey.set(id, sample);
       }
     };
-    if (segLayer) {
-      const metrics = segLayer.segmentationMetrics ?? SEGMENTATION_METRICS;
-      collect(segLayer, metrics);
-      for (const chip of SEGMENTATION_CHIPS.filter((item) => metrics.includes(item.metric))) {
-        const max = INDICATORS.find((item) => item.key === chip.metric)?.max ?? 1;
-        rows.push({ key: chip.metric, label: chip.label, color: chip.color, scale: (v) => Math.min(1, v / max), format: (v) => formatIndicator(chip.metric, v) });
+    for (const layer of shown) {
+      if (layer.type === "segmentation_result") {
+        const metrics = layer.segmentationMetrics ?? SEGMENTATION_METRICS;
+        collect(layer, metrics);
+        for (const chip of SEGMENTATION_CHIPS.filter((item) => metrics.includes(item.metric))) {
+          const max = INDICATORS.find((item) => item.key === chip.metric)?.max ?? 1;
+          rows.push({
+            key: `${layer.id}:${chip.metric}`,
+            group: chip.group,
+            label: chip.label,
+            color: chip.color,
+            scale: (v) => Math.min(1, v / max),
+            format: (v) => formatIndicator(chip.metric, v),
+          });
+        }
+      } else {
+        const kept = PERCEPTION_ROWS.filter((row) => !layer.perceptionMetrics || layer.perceptionMetrics.includes(row.key));
+        collect(layer, kept.map((row) => row.key));
+        // Perception scores run 1 to 9.
+        for (const row of kept) {
+          rows.push({ ...row, key: `${layer.id}:${row.key}`, group: "Perception", scale: (v) => (v - 1) / 8, format: (v) => v.toFixed(1) });
+        }
       }
     }
-    if (perLayer) {
-      const kept = PERCEPTION_ROWS.filter((row) => !perLayer.perceptionMetrics || perLayer.perceptionMetrics.includes(row.key));
-      collect(perLayer, kept.map((row) => row.key));
-      // Perception scores run 1 to 9.
-      for (const row of kept) rows.push({ ...row, scale: (v) => (v - 1) / 8, format: (v) => v.toFixed(1) });
-    }
     const samples = [...byKey.values()].sort((a, b) => a.km - b.km);
-    return samples.length ? { lengthKm: routeLengthKm(route), samples, rows } : null;
+    return samples.length && rows.length ? { lengthKm: routeLengthKm(route), samples, rows } : null;
   }, [areaMode, route, layers, corridorMeters]);
 
   const heatmapInputLayers = layers.filter((layer) => layer.type === "segmentation_result" || layer.type === "perception_result");
@@ -863,9 +887,30 @@ function App() {
         </div>
       </header>
 
-      <section className="app-workspace">
+      <section className="app-workspace" style={{ "--left-w": `${leftWidth}px` } as CSSProperties}>
         <aside className="left-panel" aria-label="UrbanSense tools">
           <ToolTabs activeTool={leftTool} onChange={setLeftTool} onHide={() => setToolsOpen(false)} />
+          <div
+            className="left-panel__resizer"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize the panel"
+            aria-valuenow={leftWidth}
+            aria-valuemin={LEFT_WIDTH_MIN}
+            aria-valuemax={LEFT_WIDTH_MAX}
+            tabIndex={0}
+            onPointerDown={(event) => event.currentTarget.setPointerCapture(event.pointerId)}
+            onPointerMove={(event) => {
+              if (event.currentTarget.hasPointerCapture(event.pointerId)) setLeftWidth(clampLeftWidth(event.clientX));
+            }}
+            onPointerUp={(event) => event.currentTarget.releasePointerCapture(event.pointerId)}
+            onKeyDown={(event) => {
+              const step = event.key === "ArrowLeft" ? -16 : event.key === "ArrowRight" ? 16 : 0;
+              if (!step) return;
+              event.preventDefault();
+              setLeftWidth((width) => clampLeftWidth(width + step));
+            }}
+          />
           <div className="left-panel__content">
             {leftTool === "radius" ? (
               <StudyAreaPanel

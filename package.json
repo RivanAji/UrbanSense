@@ -12,7 +12,7 @@
     "test:e2e": "playwright test",
     "lint": "eslint .",
     "build:desktop-web": "tsc && vite build --base ./",
-    "build:sidecar": "cd backend && pyinstaller --noconfirm urbansense-core.spec",
+    "build:sidecar": "cd backend && .venv-core/bin/pyinstaller --noconfirm urbansense-core.spec",
     "desktop": "npm run build:desktop-web && electron .",
     "desktop:dist": "npm run build:desktop-web && electron-builder --publish never",
     "desktop:tauri": "npm run build:desktop-web && tauri dev",

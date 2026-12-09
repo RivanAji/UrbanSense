@@ -110,12 +110,12 @@
 .app-workspace {
   position: relative;
   display: grid;
-  grid-template-columns: 280px minmax(0, 1fr) 320px;
+  grid-template-columns: var(--left-w, 280px) minmax(0, 1fr) 320px;
   min-height: 0;
 }
 
 .app-shell--analysis-collapsed .app-workspace {
-  grid-template-columns: 280px minmax(0, 1fr) 0;
+  grid-template-columns: var(--left-w, 280px) minmax(0, 1fr) 0;
 }
 
 .app-shell--tools-collapsed .app-workspace {
@@ -139,9 +139,35 @@
 }
 
 .left-panel {
+  position: relative;
   display: grid;
   grid-template-rows: 40px 1fr;
   border-right: 1px solid var(--line);
+}
+
+/* Fully inside the panel: the parent clips overflow, so an overhang would not be clickable. */
+.left-panel__resizer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 8px;
+  height: 100%;
+  z-index: 4;
+  cursor: col-resize;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  touch-action: none;
+}
+
+.left-panel__resizer:hover,
+.left-panel__resizer:focus-visible {
+  background: var(--accent);
+  outline: none;
+}
+
+.app-shell--tools-collapsed .left-panel__resizer {
+  display: none;
 }
 
 .analysis-panel {
@@ -933,7 +959,7 @@
 
 @media (max-width: 1280px) {
   .app-workspace {
-    grid-template-columns: 260px minmax(0, 1fr) 300px;
+    grid-template-columns: var(--left-w, 260px) minmax(0, 1fr) 300px;
   }
 }
 

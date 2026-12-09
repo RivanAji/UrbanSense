@@ -4,6 +4,7 @@ import hashlib
 import json
 import shutil
 import sys
+import tempfile
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -73,16 +74,21 @@ class ModelStore:
         if model_id not in KNOWN_MODEL_IDS:
             raise HTTPException(status_code=404, detail=f"Unknown model {model_id}")
         base_url = self.settings.model_base_url.rstrip("/")
-        staging = self.root / f".{model_id}.partial"
-        if staging.exists():
-            shutil.rmtree(staging)
-        staging.mkdir(parents=True)
+        self.root.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=f".{model_id}.", suffix=".partial", dir=self.root))
         try:
             manifest_bytes = fetch(f"{base_url}/{model_id}.json")
             manifest = json.loads(manifest_bytes)
             model_path = staging / "model.onnx"
             with urllib.request.urlopen(f"{base_url}/{model_id}.onnx", timeout=60) as response, model_path.open("wb") as file:
                 shutil.copyfileobj(response, file, length=1 << 20)
+            expected = manifest.get("size_bytes")
+            written = model_path.stat().st_size
+            if expected and written != expected:
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Model {model_id} stopped at {written / 1e6:.0f} MB of {expected / 1e6:.0f} MB. Check the connection and try again.",
+                )
             if manifest.get("sha256") and file_sha256(model_path) != manifest["sha256"]:
                 raise HTTPException(status_code=502, detail=f"Model {model_id} download is corrupted. Try again.")
             (staging / "manifest.json").write_bytes(manifest_bytes)
