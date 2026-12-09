@@ -1,38 +1,19 @@
-import type { MouseEvent } from "react";
-import type { ViewAspect, ViewMetric, ViewSettings } from "../../features/layers/layers.types";
+import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import type { ViewAspect, ViewSettings } from "../../features/layers/layers.types";
 import "./ViewPicker.css";
-
-type Preset = { id: string; label: string; hint: string; settings: Partial<ViewSettings> };
 
 const EVEN = (count: number) => Array.from({ length: count }, (_, index) => (index * 360) / count);
 
-// Presets follow the two reference studies so the common setups are one click away.
-const PRESETS: Record<ViewMetric, Preset[]> = {
-  view_index: [
-    { id: "strip", label: "Projected panorama", hint: "4 flat 90° views joined into one strip, straight lines stay straight (Biljecki et al. 2023, Fig. 1C)", settings: { projection: "perspective", headings: EVEN(4), pitches: [0], include_zenith: false, stitch: true, fov: 90, aspect: "1:1", follow_road: false } },
-    { id: "pano", label: "Raw 360°", hint: "The original stretched panorama, incl. sky and the road under the car", settings: { projection: "equirectangular", aspect: "2:1", stitch: false, width: 1024 } },
-    { id: "five", label: "4 views + up", hint: "The 4 views as separate images plus one at the sky, averaged (Biljecki et al. 2023)", settings: { projection: "perspective", headings: EVEN(4), pitches: [0], include_zenith: true, stitch: false, fov: 90, aspect: "1:1", follow_road: false } },
-    { id: "treepedia", label: "Treepedia 18", hint: "6 directions × pitch −45°, 0°, +45°, FOV 60°, averaged (Li et al. 2015)", settings: { projection: "perspective", headings: EVEN(6), pitches: [-45, 0, 45], include_zenith: false, stitch: false, fov: 60, aspect: "1:1", width: 400, follow_road: false } }
-  ],
-  view_factor: [
-    { id: "fisheye", label: "Sky dome", hint: "Upper half of the panorama as a fisheye pointing up", settings: { projection: "fisheye", aspect: "1:1" } }
-  ],
-  limited_index: [
-    { id: "front", label: "Front only", hint: "Like a dashcam or phone photo facing north", settings: { projection: "perspective", headings: [0], pitches: [0], include_zenith: false, stitch: false, follow_road: false, aspect: "4:3", fov: 80 } },
-    { id: "sides", label: "Left & right of road", hint: "Two views perpendicular to the street at each point", settings: { projection: "perspective", follow_road: true, pitches: [0], include_zenith: false, stitch: false, aspect: "1:1", fov: 90 } },
-    { id: "eight", label: "8 directions", hint: "Every 45°, each kept as its own sample (Biljecki et al. 2023)", settings: { projection: "perspective", headings: EVEN(8), pitches: [0], include_zenith: false, stitch: false, follow_road: false, aspect: "1:1", fov: 90 } }
-  ]
-};
-
-const OUTPUTS: Array<{ value: ViewMetric; title: string; detail: string; names: string }> = [
-  { value: "view_index", title: "All around the point", detail: "One value per point from the whole surroundings", names: "GVI · SVI · BVI" },
-  { value: "view_factor", title: "Looking up at the sky", detail: "Share of the sky dome that is open, green or built", names: "SVF · GVF · BVF" },
-  { value: "limited_index", title: "Single camera views", detail: "One value per photo, like a phone or dashcam", names: "Limited GVI · SVI · BVI" }
-];
-
-const PITCHES = [-45, -30, -15, 0, 15, 30, 45];
+const PITCHES = [45, 30, 15, 0, -15, -30, -45];
 const ASPECTS: ViewAspect[] = ["1:1", "4:3", "16:9"];
 const WIDTHS = [256, 400, 512, 768, 1024, 2048];
+const DIRECTION_PRESETS: Array<{ label: string; headings: number[]; follow_road: boolean }> = [
+  { label: "1", headings: [0], follow_road: false },
+  { label: "4", headings: EVEN(4), follow_road: false },
+  { label: "6", headings: EVEN(6), follow_road: false },
+  { label: "8", headings: EVEN(8), follow_road: false },
+  { label: "Street", headings: [90, 270], follow_road: true }
+];
 
 export const DEFAULT_VIEW: ViewSettings = {
   metric: "view_index",
@@ -48,6 +29,8 @@ export const DEFAULT_VIEW: ViewSettings = {
   width: 512
 };
 
+const SKY_VIEW: Partial<ViewSettings> = { metric: "view_factor", projection: "fisheye", aspect: "1:1", stitch: false };
+
 function aspectValue(aspect: ViewAspect) {
   return { "1:1": 1, "4:3": 4 / 3, "16:9": 16 / 9, "2:1": 2 }[aspect];
 }
@@ -57,65 +40,143 @@ function verticalFov(view: ViewSettings) {
   return (half * 360) / Math.PI;
 }
 
-function matchesPreset(view: ViewSettings, preset: Preset) {
-  return Object.entries(preset.settings).every(([key, value]) => JSON.stringify(view[key as keyof ViewSettings]) === JSON.stringify(value));
-}
-
-function viewCount(view: ViewSettings) {
-  if (view.projection !== "perspective") return 1;
-  if (isStitched(view)) return 1 + (view.include_zenith ? 1 : 0);
-  const headings = view.follow_road ? 2 : view.headings.length;
-  return headings * view.pitches.length + (view.include_zenith ? 1 : 0);
+function headingsOf(view: ViewSettings) {
+  return view.follow_road ? [90, 270] : view.headings;
 }
 
 function isStitched(view: ViewSettings) {
   return view.stitch && view.projection === "perspective" && !view.follow_road && view.headings.length > 1 && view.pitches.length === 1;
 }
 
-// Plain-language checks for views that leave parts of the scene out.
-function coverageNotes(view: ViewSettings): string[] {
-  if (view.projection !== "perspective") return [];
-  const notes: string[] = [];
-  const vfov = verticalFov(view);
-  const headings = view.follow_road ? 2 : view.headings.length;
-  const gap = 360 - headings * view.fov;
-  if (view.metric === "view_index" && gap > 1) notes.push(`${Math.round(gap)}° of the surroundings fall between the views. Add directions or widen the field of view.`);
-  if (view.metric === "view_index" && headings > 1 && gap < -1 && !isStitched(view)) notes.push(`Neighbouring views overlap by ${Math.round(-gap / headings)}° each, so those areas count twice.`);
-  if (isStitched(view) && Math.abs(gap) > 1) notes.push("A seamless strip needs the directions × field of view to equal 360°.");
-  const top = Math.max(...view.pitches) + vfov / 2;
-  const bottom = Math.min(...view.pitches) - vfov / 2;
-  notes.push(`Each view sees from ${Math.round(bottom)}° to +${Math.round(top)}° vertically${top < 44 && !view.include_zenith ? "; tree crowns and tall buildings above that are cut off" : ""}.`);
-  return notes;
+function viewCount(view: ViewSettings) {
+  if (view.projection !== "perspective") return 1;
+  if (isStitched(view)) return 1 + (view.include_zenith ? 1 : 0);
+  return headingsOf(view).length * view.pitches.length + (view.include_zenith ? 1 : 0);
 }
 
 function outputSize(view: ViewSettings) {
-  if (isStitched(view)) return `${view.width * view.headings.length} × ${Math.round(view.width / aspectValue(view.aspect))} (one strip)`;
-  if (view.projection === "equirectangular") return `${view.width} × ${view.width / 2}`;
-  if (view.projection === "fisheye") return `${view.width} × ${view.width}`;
-  return `${view.width} × ${Math.round(view.width / aspectValue(view.aspect))}`;
+  if (isStitched(view)) return `${view.width * view.headings.length} × ${Math.round(view.width / aspectValue(view.aspect))} px, one strip`;
+  if (view.projection === "equirectangular") return `${view.width} × ${view.width / 2} px`;
+  if (view.projection === "fisheye") return `${view.width} × ${view.width} px`;
+  return `${view.width} × ${Math.round(view.width / aspectValue(view.aspect))} px`;
+}
+
+/** Only the gaps and overlaps the picture cannot show by itself. */
+function coverageNotes(view: ViewSettings): string[] {
+  if (view.projection !== "perspective" || view.metric === "limited_index") return [];
+  const notes: string[] = [];
+  const headings = headingsOf(view).length;
+  const gap = 360 - headings * view.fov;
+  if (gap > 1) notes.push(`${Math.round(gap)}° around the point is never seen.`);
+  else if (headings > 1 && gap < -1 && !isStitched(view)) notes.push(`Views overlap by ${Math.round(-gap / headings)}°, so those parts count twice.`);
+  if (isStitched(view) && Math.abs(gap) > 1) notes.push("A seamless strip needs directions × field of view to be exactly 360°.");
+  const top = Math.max(...view.pitches) + verticalFov(view) / 2;
+  if (top < 44 && !view.include_zenith) notes.push(`Nothing above +${Math.round(top)}° is seen, so tree crowns are cut off.`);
+  return notes;
+}
+
+/** Pixels one saved image can carry at this download zoom; above it the cut is only upscaled. */
+function nativeWidthOf(view: ViewSettings) {
+  const panorama = 512 * 2 ** view.zoom;
+  if (view.projection === "equirectangular") return panorama;
+  if (view.projection === "fisheye") return Math.round(panorama / 2);
+  return Math.round((panorama * view.fov) / 360);
+}
+
+/** Point on a circle for a compass bearing, 0° at the top. */
+function onCircle(cx: number, cy: number, r: number, bearing: number) {
+  const rad = (bearing * Math.PI) / 180;
+  return [cx + r * Math.sin(rad), cy - r * Math.cos(rad)];
+}
+
+function wedgePath(cx: number, cy: number, r: number, bearing: number, spread: number) {
+  if (spread >= 360) return `M ${cx - r} ${cy} A ${r} ${r} 0 1 1 ${cx + r} ${cy} A ${r} ${r} 0 1 1 ${cx - r} ${cy} Z`;
+  const [x1, y1] = onCircle(cx, cy, r, bearing - spread / 2);
+  const [x2, y2] = onCircle(cx, cy, r, bearing + spread / 2);
+  return `M ${cx} ${cy} L ${x1.toFixed(1)} ${y1.toFixed(1)} A ${r} ${r} 0 ${spread > 180 ? 1 : 0} 1 ${x2.toFixed(1)} ${y2.toFixed(1)} Z`;
+}
+
+/** Shortest signed angle from b to a, in degrees. */
+function angleDiff(a: number, b: number) {
+  return ((a - b + 540) % 360) - 180;
+}
+
+function PersonFromAbove({ cx, cy }: { cx: number; cy: number }) {
+  return (
+    <g className="vp-person">
+      <rect className="vp-person-fill" x={cx - 5} y={cy - 1.5} width="10" height="3" rx="1.5" />
+      <circle className="vp-person-fill" cx={cx} cy={cy} r="3" />
+    </g>
+  );
+}
+
+function PersonFromSide({ x, y }: { x: number; y: number }) {
+  return (
+    <g className="vp-person">
+      <circle className="vp-person-fill" cx={x} cy={y - 20} r="3.4" />
+      <path className="vp-person-line" d={`M ${x} ${y - 16.5} L ${x} ${y - 8} M ${x} ${y - 8} L ${x - 3.5} ${y} M ${x} ${y - 8} L ${x + 3.5} ${y} M ${x} ${y - 14} L ${x + 5} ${y - 12}`} />
+    </g>
+  );
 }
 
 export function ViewPicker({ view, onChange, pointCount }: { view: ViewSettings; onChange: (view: ViewSettings) => void; pointCount: number }) {
-  const presets = PRESETS[view.metric];
-  const activePreset = presets.find((preset) => matchesPreset(view, preset));
-  const update = (patch: Partial<ViewSettings>) => onChange({ ...view, ...patch });
+  const [dragging, setDragging] = useState<number | null>(null);
+  const dragged = useRef(false);
+  // Width follows the source unless the user picks one by hand, which may upscale on purpose.
+  const update = (patch: Partial<ViewSettings>) => {
+    const next = { ...view, ...patch };
+    if (patch.width !== undefined) return onChange(next);
+    const native = nativeWidthOf(next);
+    const fitting = WIDTHS.filter((width) => width <= native).pop() ?? WIDTHS[0];
+    onChange(next.width > native ? { ...next, width: fitting } : next);
+  };
+  const sky = view.metric === "view_factor";
   const perspective = view.projection === "perspective";
+  const whole360 = view.projection === "equirectangular";
   const panoramaWidth = 512 * 2 ** view.zoom;
-  const tileCols = 2 ** view.zoom;
-  const tileRows = Math.max(1, 2 ** (view.zoom - 1));
+  const tiles = 2 ** view.zoom * Math.max(1, 2 ** (view.zoom - 1));
   const images = viewCount(view);
   // Street View JPEG tiles average roughly 0.12 bytes per pixel.
   const panoramaMb = (panoramaWidth * (panoramaWidth / 2) * 0.12) / 1e6;
+  const vfov = verticalFov(view);
+  const nativeWidth = nativeWidthOf(view);
+  const notes = coverageNotes(view);
+  const dialLive = view.follow_road || !perspective;
 
-  function selectOutput(metric: ViewMetric) {
-    onChange({ ...view, metric, ...PRESETS[metric][0].settings });
+  function bearingAt(event: ReactPointerEvent<SVGSVGElement>) {
+    const box = event.currentTarget.getBoundingClientRect();
+    const x = ((event.clientX - box.left) / box.width) * 200 - 100;
+    const y = ((event.clientY - box.top) / box.height) * 200 - 100;
+    return (((Math.atan2(x, -y) * 180) / Math.PI) + 360) % 360;
   }
 
-  function toggleHeading(heading: number) {
-    const rounded = ((Math.round(heading / 15) * 15) % 360 + 360) % 360;
+  function toggleHeading(bearing: number) {
+    const rounded = (((Math.round(bearing / 15) * 15) % 360) + 360) % 360;
     const exists = view.headings.some((value) => Math.abs(value - rounded) < 1);
     const headings = exists ? view.headings.filter((value) => Math.abs(value - rounded) >= 1) : [...view.headings, rounded].sort((a, b) => a - b);
     if (headings.length) update({ headings, follow_road: false });
+  }
+
+  function handleDialDown(event: ReactPointerEvent<SVGSVGElement>) {
+    dragged.current = false;
+    if (dragging === null || dialLive) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function handleDialMove(event: ReactPointerEvent<SVGSVGElement>) {
+    if (dragging === null) return;
+    dragged.current = true;
+    const spread = Math.abs(angleDiff(bearingAt(event), dragging)) * 2;
+    update({ fov: Math.min(180, Math.max(20, Math.round(spread / 5) * 5)) });
+  }
+
+  function handleDialUp(event: ReactPointerEvent<SVGSVGElement>) {
+    if (dragging !== null) {
+      setDragging(null);
+      return;
+    }
+    if (dialLive || dragged.current) return;
+    toggleHeading(bearingAt(event));
   }
 
   function togglePitch(pitch: number) {
@@ -123,167 +184,217 @@ export function ViewPicker({ view, onChange, pointCount }: { view: ViewSettings;
     if (pitches.length) update({ pitches });
   }
 
-  function handleStripClick(event: MouseEvent<SVGSVGElement>) {
-    if (!perspective || view.follow_road) return;
-    const box = event.currentTarget.getBoundingClientRect();
-    toggleHeading(((event.clientX - box.left) / box.width) * 360);
-  }
-
-  const vfov = verticalFov(view);
-  const footprints = perspective
-    ? [
-        ...(view.follow_road ? [90, 270] : view.headings).flatMap((heading) =>
-          view.pitches.map((pitch) => ({ heading, pitch, w: view.fov, h: vfov, label: view.follow_road ? (heading === 90 ? "R" : "L") : undefined }))
-        ),
-        ...(view.include_zenith ? [{ heading: 180, pitch: 90, w: 360, h: view.fov, label: "up" }] : [])
-      ]
-    : [];
-
   return (
     <div className="view-picker">
-      <fieldset className="view-picker__group">
-        <legend>What do you want to measure?</legend>
-        <div className="view-picker__outputs" role="radiogroup">
-          {OUTPUTS.map((output) => (
-            <button key={output.value} type="button" role="radio" aria-checked={view.metric === output.value} onClick={() => selectOutput(output.value)}>
-              <strong>{output.title}</strong>
-              <span>{output.detail}</span>
-              <em>{output.names}</em>
-            </button>
-          ))}
-        </div>
-      </fieldset>
+      <div className="view-picker__modes" role="radiogroup" aria-label="What do you want to measure?">
+        <button type="button" role="radio" aria-checked={!sky} onClick={() => onChange({ ...DEFAULT_VIEW, zoom: view.zoom, width: view.width })}>
+          <svg viewBox="0 0 48 36" aria-hidden="true">
+            <rect className="vp-icon-tile" x="18" y="7" width="9" height="13" />
+            <rect className="vp-icon-tile" x="28" y="7" width="9" height="13" />
+            <rect className="vp-icon-tile" x="38" y="7" width="8" height="13" />
+            <rect className="vp-icon-tile is-ground" x="18" y="21" width="28" height="8" />
+            <PersonFromSide x={8} y={29} />
+          </svg>
+          <strong>Street level</strong>
+          <span>GVI · SVF · BVI</span>
+        </button>
+        <button type="button" role="radio" aria-checked={sky} onClick={() => update(SKY_VIEW)}>
+          <svg viewBox="0 0 48 36" aria-hidden="true">
+            <circle className="vp-icon-tile" cx="24" cy="18" r="15" />
+            <circle className="vp-icon-ring" cx="24" cy="18" r="10" />
+            <circle className="vp-icon-ring" cx="24" cy="18" r="5" />
+            <PersonFromAbove cx={24} cy={18} />
+          </svg>
+          <strong>Sky above</strong>
+          <span>SVF · GVF · BVF</span>
+        </button>
+      </div>
 
-      {presets.length > 1 ? (
-        <fieldset className="view-picker__group">
-          <legend>Views per point</legend>
+      {sky ? (
+        <svg viewBox="0 0 200 200" className="vp-stage vp-stage--square" role="img" aria-label="Fisheye of the sky dome">
+          <circle cx="100" cy="100" r="92" className="vp-sky" />
+          {[30, 60].map((ring) => <circle key={ring} cx="100" cy="100" r={92 - (ring / 90) * 92} className="vp-ring" />)}
+          <text x="100" y="16" className="vp-label" textAnchor="middle">N</text>
+          <PersonFromAbove cx={100} cy={100} />
+        </svg>
+      ) : (
+        <>
+          <svg
+            viewBox="0 0 200 200"
+            className={`vp-stage vp-stage--square${dialLive ? "" : " is-clickable"}`}
+            role="img"
+            aria-label="Directions taken from each panorama, seen from above"
+            onPointerDown={handleDialDown}
+            onPointerMove={handleDialMove}
+            onPointerUp={handleDialUp}
+          >
+            <circle cx="100" cy="100" r="92" className="vp-dial" />
+            {[0, 90, 180, 270].map((bearing) => {
+              const [x1, y1] = onCircle(100, 100, 92, bearing);
+              const [x2, y2] = onCircle(100, 100, 85, bearing);
+              return <line key={bearing} x1={x1} y1={y1} x2={x2} y2={y2} className="vp-ring" />;
+            })}
+            {whole360
+              ? <path d={wedgePath(100, 100, 92, 0, 360)} className="vp-view" />
+              : headingsOf(view).map((bearing, index) => <path key={index} d={wedgePath(100, 100, 92, bearing, view.fov)} className="vp-view" />)}
+            {view.follow_road ? <line x1="100" y1="8" x2="100" y2="192" className="vp-street" /> : null}
+            {!dialLive && !whole360
+              ? headingsOf(view).map((bearing, index) => {
+                  const [hx, hy] = onCircle(100, 100, 92, bearing + view.fov / 2);
+                  return (
+                    <circle
+                      key={`h${index}`}
+                      cx={hx}
+                      cy={hy}
+                      r="6"
+                      className="vp-handle"
+                      onPointerDown={(event) => {
+                        event.stopPropagation();
+                        setDragging(bearing);
+                        event.currentTarget.ownerSVGElement?.setPointerCapture(event.pointerId);
+                      }}
+                    />
+                  );
+                })
+              : null}
+            <PersonFromAbove cx={100} cy={100} />
+            {["N", "E", "S", "W"].map((label, index) => {
+              const [x, y] = onCircle(100, 100, 74, index * 90);
+              return <text key={label} x={x} y={y + 4} className="vp-label" textAnchor="middle">{label}</text>;
+            })}
+            <text x="6" y="14" className="vp-readout">
+              {whole360 ? "360°" : `${headingsOf(view).length} × ${view.fov}°`}
+            </text>
+          </svg>
+
           <div className="view-picker__chips">
-            {presets.map((preset) => (
-              <button key={preset.id} type="button" aria-pressed={activePreset?.id === preset.id} title={preset.hint} onClick={() => update(preset.settings)}>
+            {DIRECTION_PRESETS.map((preset) => (
+              <button
+                key={preset.label}
+                type="button"
+                disabled={whole360}
+                aria-pressed={!whole360 && view.follow_road === preset.follow_road && JSON.stringify(headingsOf(view)) === JSON.stringify(preset.headings)}
+                onClick={() => update({ headings: preset.headings, follow_road: preset.follow_road, projection: "perspective" })}
+              >
                 {preset.label}
               </button>
             ))}
-            <span className="view-picker__custom" aria-hidden={Boolean(activePreset)}>{activePreset ? "" : "Custom"}</span>
           </div>
-          <p className="view-picker__hint">{activePreset?.hint ?? "Adjusted by hand below."}</p>
-        </fieldset>
-      ) : null}
 
-      <figure className="view-picker__preview">
-        {view.projection === "fisheye" ? (
-          <svg viewBox="0 0 200 200" role="img" aria-label="Fisheye of the sky dome">
-            <circle cx="100" cy="100" r="96" className="vp-sky" />
-            {[30, 60].map((ring) => <circle key={ring} cx="100" cy="100" r={96 - (ring / 90) * 96} className="vp-ring" />)}
-            <text x="100" y="12" className="vp-label" textAnchor="middle">N</text>
-            <text x="100" y="104" className="vp-label" textAnchor="middle">zenith</text>
-          </svg>
-        ) : (
-          <svg viewBox="0 0 360 180" preserveAspectRatio="none" role="img" aria-label="Panorama with the views that will be cut from it" className={perspective && !view.follow_road ? "is-clickable" : undefined} onClick={handleStripClick}>
-            <rect x="0" y="0" width="360" height="90" className="vp-sky" />
-            <rect x="0" y="90" width="360" height="90" className="vp-ground" />
-            {Array.from({ length: tileCols - 1 }, (_, index) => <line key={`c${index}`} x1={((index + 1) * 360) / tileCols} x2={((index + 1) * 360) / tileCols} y1="0" y2="180" className="vp-tile" />)}
-            {Array.from({ length: tileRows - 1 }, (_, index) => <line key={`r${index}`} y1={((index + 1) * 180) / tileRows} y2={((index + 1) * 180) / tileRows} x1="0" x2="360" className="vp-tile" />)}
-            <line x1="0" x2="360" y1="90" y2="90" className="vp-horizon" />
-            {view.projection === "equirectangular" ? <rect x="1" y="1" width="358" height="178" className="vp-view" /> : null}
-            {footprints.map((footprint, index) => {
-              const top = Math.max(0, 90 - footprint.pitch - footprint.h / 2);
-              const bottom = Math.min(180, 90 - footprint.pitch + footprint.h / 2);
-              const left = footprint.heading - footprint.w / 2;
-              const parts = footprint.w >= 360 ? [[0, 360]] : left < 0 ? [[left + 360, 360], [0, left + footprint.w]] : left + footprint.w > 360 ? [[left, 360], [0, left + footprint.w - 360]] : [[left, left + footprint.w]];
-              return (
-                <g key={index}>
-                  {parts.map(([x1, x2], part) => <rect key={part} x={x1} y={top} width={x2 - x1} height={bottom - top} className="vp-view" />)}
-                  {footprint.label ? <text x={footprint.w >= 360 ? 180 : footprint.heading} y={(top + bottom) / 2 + 4} className="vp-label" textAnchor="middle">{footprint.label}</text> : null}
-                </g>
-              );
+          <svg viewBox="0 0 200 120" className="vp-stage" role="img" aria-label="Vertical reach of each view, seen from the side">
+            <rect x="0" y="0" width="172" height="68" className="vp-sky" />
+            <rect x="0" y="68" width="172" height="52" className="vp-ground" />
+            {view.include_zenith ? <path d="M 40 68 L -22 -40 L 102 -40 Z" className="vp-view" /> : null}
+            {view.pitches.map((pitch) => {
+              const spread = whole360 ? 160 : vfov;
+              const at = (angle: number) => [40 + 180 * Math.cos((-angle * Math.PI) / 180), 68 + 180 * Math.sin((-angle * Math.PI) / 180)];
+              const [x1, y1] = at(pitch - spread / 2);
+              const [x2, y2] = at(pitch + spread / 2);
+              return <path key={pitch} d={`M 40 68 L ${x1.toFixed(1)} ${y1.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)} Z`} className="vp-view" />;
             })}
+            <line x1="0" y1="68" x2="172" y2="68" className="vp-horizon" />
+            <PersonFromSide x={40} y={68} />
+            <g className="vp-ruler">
+              <rect
+                x="176"
+                y="2"
+                width="22"
+                height="12"
+                rx="2"
+                className={view.include_zenith ? "is-on" : undefined}
+                role="button"
+                aria-label="Straight up"
+                onClick={() => !whole360 && update({ include_zenith: !view.include_zenith })}
+              />
+              <text x="187" y="11" textAnchor="middle">↑</text>
+              {PITCHES.map((pitch) => {
+                const y = 68 - pitch * 0.95 - 6;
+                const on = view.pitches.includes(pitch);
+                return (
+                  <g key={pitch}>
+                    <rect
+                      x="176"
+                      y={y}
+                      width="22"
+                      height="12"
+                      rx="2"
+                      className={on ? "is-on" : undefined}
+                      role="button"
+                      aria-label={`Pitch ${pitch}`}
+                      onClick={() => !whole360 && togglePitch(pitch)}
+                    />
+                    <text x="187" y={y + 9} textAnchor="middle">{pitch > 0 ? `+${pitch}` : pitch}</text>
+                  </g>
+                );
+              })}
+            </g>
           </svg>
-        )}
-        <figcaption>
-          {view.projection === "fisheye"
-            ? "Rings at 30° and 60° above the horizon. Only pixels inside the circle are counted."
-            : view.follow_road
-            ? "L and R turn with the street at each point."
-            : perspective
-            ? "Boxes are the views cut from each panorama. Click the strip to add or remove a direction."
-            : "The whole panorama is analysed."}
-          {" "}Grid lines are the {tileCols * tileRows} tile{tileCols * tileRows === 1 ? "" : "s"} downloaded per point.
-        </figcaption>
-      </figure>
+
+          <div className="view-picker__row">
+            <span>Image</span>
+            <div className="view-picker__chips">
+              <button type="button" aria-pressed={perspective && !isStitched(view)} onClick={() => update({ projection: "perspective", stitch: false })}>Cuts</button>
+              <button type="button" aria-pressed={isStitched(view)} onClick={() => update({ projection: "perspective", stitch: true, follow_road: false })}>Strip</button>
+              <button type="button" aria-pressed={whole360} onClick={() => update({ projection: "equirectangular", stitch: false, aspect: "2:1", metric: "view_index" })}>360°</button>
+            </div>
+          </div>
+
+          <div className="view-picker__row">
+            <span>Value per</span>
+            <div className="view-picker__chips">
+              <button type="button" aria-pressed={view.metric === "view_index"} onClick={() => update({ metric: "view_index" })}>Point</button>
+              <button type="button" disabled={whole360} aria-pressed={view.metric === "limited_index"} onClick={() => update({ metric: "limited_index" })}>Photo</button>
+            </div>
+          </div>
+        </>
+      )}
 
       {perspective ? (
-        <>
-          <fieldset className="view-picker__group">
-            <legend>Look up or down <small>(pitch)</small></legend>
-            <div className="view-picker__chips">
-              {PITCHES.map((pitch) => (
-                <button key={pitch} type="button" aria-pressed={view.pitches.includes(pitch)} onClick={() => togglePitch(pitch)}>
-                  {pitch > 0 ? `+${pitch}°` : `${pitch}°`}
-                </button>
-              ))}
-              <button type="button" aria-pressed={view.include_zenith} onClick={() => update({ include_zenith: !view.include_zenith })}>Straight up</button>
-            </div>
-          </fieldset>
-          {!view.follow_road ? (
-            <fieldset className="view-picker__group">
-              <legend>Directions</legend>
-              <div className="view-picker__chips">
-                {[1, 4, 6, 8].map((count) => (
-                  <button key={count} type="button" aria-pressed={JSON.stringify(view.headings) === JSON.stringify(EVEN(count))} onClick={() => update({ headings: EVEN(count) })}>
-                    {count === 1 ? "North only" : `${count} evenly`}
-                  </button>
-                ))}
-                {view.metric === "view_index" ? (
-                  <button type="button" aria-pressed={view.stitch} onClick={() => update({ stitch: !view.stitch })} title="Join eye-level views into one flat strip image">
-                    Join into one strip
-                  </button>
-                ) : null}
-              </div>
-            </fieldset>
-          ) : null}
-          <label className="view-picker__slider">
-            <span>How wide each view is <small>(field of view)</small></span>
-            <output>{view.fov}°</output>
-            <input type="range" min={30} max={150} step={5} value={view.fov} onChange={(event) => update({ fov: Number(event.target.value) })} list="vp-fov-marks" />
-            <datalist id="vp-fov-marks"><option value="60" /><option value="90" /><option value="120" /></datalist>
-            <small>60° Treepedia · 70–90° phone · 120° dashcam / ultrawide</small>
-          </label>
-          <fieldset className="view-picker__group">
-            <legend>Image shape</legend>
-            <div className="view-picker__chips">
-              {ASPECTS.map((aspect) => (
-                <button key={aspect} type="button" aria-pressed={view.aspect === aspect} onClick={() => update({ aspect })}>{aspect}</button>
-              ))}
-            </div>
-          </fieldset>
-        </>
+        <div className="view-picker__row">
+          <span>Shape</span>
+          <div className="view-picker__chips">
+            {ASPECTS.map((aspect) => (
+              <button key={aspect} type="button" aria-pressed={view.aspect === aspect} onClick={() => update({ aspect })}>{aspect}</button>
+            ))}
+          </div>
+        </div>
       ) : null}
 
       <label className="view-picker__slider">
-        <span>Panorama detail <small>(download zoom)</small></span>
+        <span>Detail</span>
         <output>{panoramaWidth.toLocaleString()} × {(panoramaWidth / 2).toLocaleString()} px</output>
         <input type="range" min={0} max={5} step={1} value={view.zoom} onChange={(event) => update({ zoom: Number(event.target.value) })} />
-        <small>Higher detail downloads more tiles. Old panoramas may top out at a lower level.</small>
       </label>
 
       <label className="field">
-        <span>Saved image width</span>
+        <span>Saved width <small>source gives {nativeWidth.toLocaleString()} px</small></span>
         <select value={view.width} onChange={(event) => update({ width: Number(event.target.value) })}>
-          {WIDTHS.map((width) => <option key={width} value={width}>{width} px</option>)}
+          {WIDTHS.map((width) => (
+            <option key={width} value={width}>{width} px{width > nativeWidth ? " · upscaled" : ""}</option>
+          ))}
         </select>
       </label>
 
-      {coverageNotes(view).length ? (
+      {notes.length ? (
         <ul className="view-picker__notes">
-          {coverageNotes(view).map((note) => <li key={note}>{note}</li>)}
+          {notes.map((note) => <li key={note}>{note}</li>)}
         </ul>
       ) : null}
 
       <dl className="view-picker__summary">
         <div><dt>Per point</dt><dd>{images} image{images === 1 ? "" : "s"} of {outputSize(view)}</dd></div>
-        <div><dt>Download</dt><dd>{tileCols * tileRows} tiles · ≈{panoramaMb < 1 ? panoramaMb.toFixed(2) : panoramaMb.toFixed(1)} MB per point</dd></div>
+        <div><dt>Download</dt><dd>{tiles} tiles · ≈{panoramaMb < 1 ? panoramaMb.toFixed(2) : panoramaMb.toFixed(1)} MB per point</dd></div>
         <div><dt>For {pointCount} point{pointCount === 1 ? "" : "s"}</dt><dd>{(images * pointCount).toLocaleString()} images · ≈{(panoramaMb * pointCount).toFixed(0)} MB</dd></div>
-        <div><dt>Result</dt><dd>{OUTPUTS.find((output) => output.value === view.metric)?.names}{view.metric === "view_index" && images > 1 ? `, averaged over ${images} views` : ""}</dd></div>
+        <div>
+          <dt>Result</dt>
+          <dd>
+            {sky
+              ? "SVF · GVF · BVF per point"
+              : view.metric === "limited_index"
+              ? `Limited GVI · SVI · BVI, one value for each of the ${images} photos`
+              : `GVI · SVI · BVI per point${images > 1 ? `, averaged over ${images} views` : ""}`}
+          </dd>
+        </div>
       </dl>
     </div>
   );

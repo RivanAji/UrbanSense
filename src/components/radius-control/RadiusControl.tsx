@@ -16,7 +16,6 @@ export function RadiusControl({ radiusKilometers, onRadiusChange }: RadiusContro
     <section className="radius-control" aria-labelledby="radius-control-title">
       <div className="radius-control__header">
         <h2 id="radius-control-title">Radius</h2>
-        <p>Distance from the center in kilometers</p>
       </div>
       <output className="radius-control__value" htmlFor="radius-control-slider">
         {radiusKilometers.toFixed(2)} km

@@ -1,3 +1,4 @@
+import type { IndicatorKey } from "../segmentation/indicators";
 import type { FigureGroundMetrics } from "../figure-ground/figureGround.types";
 import type { Feature, FeatureCollection, Geometry } from "geojson";
 
@@ -34,9 +35,14 @@ export type UrbanSenseLayer = {
   geojson: FeatureCollection | Feature<Geometry> | null;
   createdAt: string;
   jobId?: string;
-  visualizationMetric?: SegmentationMetric | PerceptionMetric;
+  visualizationMetric?: SegmentationMetric | PerceptionMetric | "cluster";
+  /** Set on K-Means result layers: one entry per cluster, in cluster order. */
+  clusterProfiles?: Array<{ label: string; size: number; means: Record<string, number> }>;
+  /** Hide points whose value of visualizationMetric is below this. */
+  minValue?: number;
   /** Indexes the user asked for; a segmentation result carries only these. */
   segmentationMetrics?: SegmentationMetric[];
+  perceptionMetrics?: PerceptionMetric[];
   /** 0–1, multiplied into the layer's own paint opacity. */
   opacity?: number;
   heatmapWeightProperty?: string;
@@ -72,27 +78,15 @@ export type ViewSettings = {
   aspect: ViewAspect;
   width: number;
 };
-export type SegmentationMetric = "gvi" | "bvi" | "svi" | "rvi";
+export type SegmentationMetric = IndicatorKey;
 export type PerceptionMetric = "safety" | "wealthy" | "lively" | "beautiful" | "boring" | "depressing";
 export type SegmentationReportMetric = SegmentationMetric | "other";
 
+/** Backend summary: count plus mean_<indicator> and mean_cls_<class> for every reported key. */
 export type SegmentationSummary = {
   count: number;
   failed_count?: number;
-  mean_gvi?: number;
-  mean_bvi?: number;
-  mean_svi?: number;
-  mean_rvi?: number;
-  mean_other?: number;
-  mean_total?: number;
-};
-
-export type SegmentationSample = {
-  gvi: number;
-  bvi: number;
-  svi: number;
-  rvi: number;
-  other: number;
+  [meanKey: `mean_${string}`]: number | undefined;
 };
 
 export type PerceptionSummary = {
@@ -124,8 +118,9 @@ export type AnalysisReport = {
   failedCount: number;
   segmentation?: SegmentationSummary;
   segmentationMetrics?: SegmentationMetric[];
-  segmentationSamples?: SegmentationSample[];
   perception?: PerceptionSummary;
   perceptionSamples?: PerceptionSample[];
+  /** Per-point indicator values scaled to 0–1 by each indicator's max (feeds the density chart). */
+  segmentationSamples?: Array<Record<string, number>>;
   figureGround?: FigureGroundMetrics;
 };

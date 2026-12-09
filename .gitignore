@@ -60,3 +60,7 @@ backend/.venv-core/
 dist-models/
 tools/export_models/.venv/
 release-models/
+
+# Rust shell build output
+src-tauri/target/
+src-tauri/gen/schemas/

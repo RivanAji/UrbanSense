@@ -1,3 +1,5 @@
+import { CLUSTER_COLORS } from "../../features/cluster/kmeans";
+import { formatIndicator, indicatorTooltip, INDICATOR_GROUPS, INDICATORS } from "../../features/segmentation/indicators";
 import { useEffect, useRef, useState } from "react";
 import maplibregl, {
   type ExpressionSpecification,
@@ -153,6 +155,10 @@ export function MapView({
     );
 
     map.on("load", () => {
+      // MapLibre opens the compact attribution on wide maps; start it collapsed.
+      const attribution = map.getContainer().querySelector(".maplibregl-ctrl-attrib");
+      attribution?.classList.remove("maplibregl-compact-show");
+      attribution?.removeAttribute("open");
       syncLayers(map, latestLayers.current, radiusKilometers);
     });
 
@@ -174,11 +180,15 @@ export function MapView({
       if (popupFeature) {
         const properties = popupFeature.properties ?? {};
         const html = isSegmentationFeature(properties)
-          ? buildSegmentationPopupHtml(properties, absolutePreviewUrl(properties.segmentation_preview_url as string | undefined))
+          ? buildSegmentationPopupHtml(
+              properties,
+              absolutePreviewUrl(properties.segmentation_preview_url as string | undefined),
+              popupFeature.geometry.type === "Point" ? popupFeature.geometry.coordinates : undefined
+            )
           : isPerceptionFeature(properties)
           ? buildPerceptionPopupHtml(properties)
           : buildPopupHtml(properties, absolutePreviewUrl(properties.preview_url as string | undefined));
-        new maplibregl.Popup()
+        new maplibregl.Popup({ maxWidth: "300px" })
           .setLngLat(event.lngLat)
           .setHTML(html)
           .addTo(map);
@@ -221,7 +231,7 @@ export function MapView({
       map.getCanvas().style.cursor = "pointer";
       const properties = feature.properties ?? {};
       const html = isSegmentationFeature(properties)
-        ? buildSegmentationPopupHtml(properties, absolutePreviewUrl(properties.segmentation_preview_url as string | undefined))
+        ? buildSegmentationPopupHtml(properties, undefined, undefined, true)
         : isPerceptionFeature(properties)
         ? buildPerceptionPopupHtml(properties)
         : properties.provider
@@ -403,6 +413,11 @@ function syncLayers(map: MapLibreMap, layers: UrbanSenseLayer[], radiusKilometer
     }
     if (map.getLayer(`${sourceId}-circle`) && (layer.type === "segmentation_result" || layer.type === "perception_result")) {
       map.setPaintProperty(`${sourceId}-circle`, "circle-color", resultColor(layer));
+      const metric = layer.visualizationMetric;
+      map.setFilter(
+        `${sourceId}-circle`,
+        layer.minValue != null && metric && metric !== "cluster" ? [">=", ["coalesce", ["get", metric], -1], layer.minValue] : null
+      );
     }
   }
 
@@ -421,6 +436,9 @@ function syncLayers(map: MapLibreMap, layers: UrbanSenseLayer[], radiusKilometer
 }
 
 function resultColor(layer: UrbanSenseLayer): ExpressionSpecification {
+  if (layer.visualizationMetric === "cluster") {
+    return ["match", ["coalesce", ["get", "cluster"], 0], ...CLUSTER_COLORS.flatMap((color, index) => [index + 1, color]), "#b4b4ad"] as unknown as ExpressionSpecification;
+  }
   return layer.type === "perception_result"
     ? perceptionColorExpression(layer.visualizationMetric ?? "safety")
     : segmentationColorExpression(layer.visualizationMetric ?? "gvi");
@@ -628,10 +646,14 @@ function segmentationColorExpression(metric: string): ExpressionSpecification {
     gvi: ["#e4efe5", "#4c8c55", "#1f4425"],
     svi: ["#e6f0f8", "#6ea6cf", "#24506f"],
     bvi: ["#f3e9e3", "#a0715a", "#4f3122"],
-    rvi: ["#eeeef0", "#7c7f86", "#2e3034"]
+    rvi: ["#eeeef0", "#7c7f86", "#2e3034"],
+    enclosure: ["#efe8f3", "#7a5a8c", "#3a2a45"],
+    walkability: ["#f6ece2", "#b0703a", "#5a3415"],
+    entropy: ["#e3f0f1", "#4a8f95", "#1f4245"]
   };
   const [low, mid, high] = ramps[metric] ?? ramps.gvi;
-  return ["interpolate", ["linear"], ["coalesce", ["get", metric], 0], 0, low, 0.5, mid, 1, high];
+  const max = INDICATORS.find((item) => item.key === metric)?.max ?? 1;
+  return ["interpolate", ["linear"], ["coalesce", ["get", metric], 0], 0, low, max / 2, mid, max, high];
 }
 
 // Perception scores run 1 (low) to 9 (high).
@@ -675,15 +697,34 @@ function buildPopupHtml(properties: Record<string, unknown>, previewUrl: string 
   `;
 }
 
-function buildSegmentationPopupHtml(properties: Record<string, unknown>, previewUrl: string | undefined): string {
-  const rows = ["sample_id", "gvi", "bvi", "svi", "rvi", "other", "status"]
-    .filter((key) => properties[key] !== null && properties[key] !== undefined)
-    .map((key) => `<dt>${escapeHtml(key)}</dt><dd>${escapeHtml(formatPopupValue(properties[key]))}</dd>`)
-    .join("");
-  const imageHtml = previewUrl
-    ? `<img src="${escapeHtml(previewUrl)}" alt="Segmentation result preview" />`
+function buildSegmentationPopupHtml(properties: Record<string, unknown>, maskUrl: string | undefined, coordinates?: number[], hover = false): string {
+  // Hover popups cannot be clicked, so they skip the image toggle.
+  const rawUrl = hover ? undefined : absolutePreviewUrl(properties.preview_url as string | undefined);
+  const groups = INDICATOR_GROUPS.map((group) => {
+    const rows = INDICATORS.filter((item) => item.group === group && typeof properties[item.key] === "number")
+      .map((item) => `<dt title="${escapeHtml(indicatorTooltip(item))}">${escapeHtml(item.short)}${item.proxy ? " <em>proxy</em>" : ""}</dt><dd>${escapeHtml(formatIndicator(item.key, properties[item.key] as number))}</dd>`)
+      .join("");
+    return rows ? `<p class="map-popup__group">${escapeHtml(group)}</p><dl>${rows}</dl>` : "";
+  }).join("");
+  const cluster = properties.cluster != null
+    ? `<p class="map-popup__cluster">Cluster ${escapeHtml(String(properties.cluster))} · ${escapeHtml(String(properties.cluster_label ?? ""))}</p>`
     : "";
-  return `<div class="map-popup map-popup--attributes"><strong>Feature Attributes</strong><dl>${rows}</dl>${imageHtml}</div>`;
+  // Pure-CSS toggle: popups are HTML strings, so no React state here.
+  const name = `mask-${Math.random().toString(36).slice(2, 8)}`;
+  const images = rawUrl && maskUrl
+    ? `<div class="map-popup__images">
+        <input type="radio" name="${name}" id="${name}-raw" checked /><label for="${name}-raw">Image</label>
+        <input type="radio" name="${name}" id="${name}-mask" /><label for="${name}-mask">Mask overlay</label>
+        <img class="map-popup__raw" src="${escapeHtml(rawUrl)}" alt="Street view image" />
+        <img class="map-popup__mask" src="${escapeHtml(maskUrl)}" alt="Segmentation mask overlay" />
+      </div>`
+    : maskUrl || rawUrl
+      ? `<img src="${escapeHtml((maskUrl ?? rawUrl) as string)}" alt="Street view image" />`
+      : "";
+  const streetView = coordinates
+    ? `<a class="map-popup__link" href="https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${coordinates[1].toFixed(6)},${coordinates[0].toFixed(6)}" target="_blank" rel="noreferrer">Open in Google Street View</a>`
+    : "";
+  return `<div class="map-popup map-popup--attributes map-popup--segmentation"><strong>Point ${escapeHtml(String(properties.sample_id ?? ""))}</strong>${cluster}${images}${groups}${streetView}</div>`;
 }
 
 function buildPerceptionPopupHtml(properties: Record<string, unknown>): string {
@@ -695,7 +736,7 @@ function buildPerceptionPopupHtml(properties: Record<string, unknown>): string {
 }
 
 function isSegmentationFeature(properties: Record<string, unknown>): boolean {
-  return ["gvi", "bvi", "svi", "rvi"].some((key) => typeof properties[key] === "number");
+  return INDICATORS.some((item) => typeof properties[item.key] === "number");
 }
 
 function isPerceptionFeature(properties: Record<string, unknown>): boolean {

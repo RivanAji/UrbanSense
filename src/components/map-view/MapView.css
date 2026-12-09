@@ -145,3 +145,74 @@
   box-shadow: 0 0 0 2px var(--ink);
   pointer-events: none;
 }
+
+.map-popup--segmentation dl + dl {
+  margin-top: 0.5rem;
+}
+
+.map-popup__group {
+  margin: 0.6rem 0 0.25rem;
+  color: #111;
+  font-weight: 650;
+  font-size: 0.72rem;
+}
+
+.map-popup--segmentation dl {
+  grid-template-columns: 1fr auto;
+}
+
+.map-popup--segmentation dd {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.map-popup em {
+  font-style: normal;
+  font-size: 0.68rem;
+  color: #956400;
+}
+
+.map-popup__cluster {
+  margin: -0.3rem 0 0.5rem;
+  color: #555;
+}
+
+.map-popup__images input {
+  position: absolute;
+  opacity: 0;
+}
+
+.map-popup__images label {
+  display: inline-block;
+  margin-right: 0.3rem;
+  padding: 0.1rem 0.45rem;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 0.72rem;
+}
+
+.map-popup__images input:checked + label {
+  background: #111;
+  border-color: #111;
+  color: #fff;
+}
+
+.map-popup__images input:focus-visible + label {
+  outline: 2px solid #2f6fb0;
+}
+
+.map-popup__images img {
+  margin: 0.4rem 0 0.6rem;
+}
+
+.map-popup__images:has(input[id$="-raw"]:checked) .map-popup__mask,
+.map-popup__images:has(input[id$="-mask"]:checked) .map-popup__raw {
+  display: none;
+}
+
+.map-popup__link {
+  display: inline-block;
+  margin-top: 0.6rem;
+  color: #2f6fb0;
+}

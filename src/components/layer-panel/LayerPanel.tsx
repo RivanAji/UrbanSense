@@ -1,5 +1,7 @@
 import { useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from "react";
 import type { PerceptionMetric, SegmentationMetric, UrbanSenseLayer } from "../../features/layers/layers.types";
+import { CLUSTER_COLORS } from "../../features/cluster/kmeans";
+import { formatIndicator, INDICATORS } from "../../features/segmentation/indicators";
 import "./LayerPanel.css";
 
 export type LayerMove = "up" | "down" | "top" | "bottom";
@@ -14,7 +16,9 @@ type LayerPanelProps = {
   onOpacity: (layerId: string, opacity: number) => void;
   onMove: (layerId: string, move: LayerMove) => void;
   onReorder: (layerId: string, beforeLayerId: string | null) => void;
-  onStyleMetric: (layerId: string, metric: SegmentationMetric | PerceptionMetric) => void;
+  onStyleMetric: (layerId: string, metric: SegmentationMetric | PerceptionMetric | "cluster") => void;
+  /** Hide points below this value of the colour metric; undefined shows all. */
+  onMinValue: (layerId: string, value: number | undefined) => void;
   onUploadCsv: (file: File) => void;
   onUploadGeoJson: (file: File) => void;
   icons: { zoom: ReactNode; eye: ReactNode; eyeOff: ReactNode; trash: ReactNode; plus: ReactNode };
@@ -31,12 +35,7 @@ const TYPE_LABELS: Record<UrbanSenseLayer["type"], string> = {
   perception_result: "Perception"
 };
 
-const SEGMENTATION_STYLE: Array<[SegmentationMetric, string]> = [
-  ["gvi", "Green"],
-  ["svi", "Sky"],
-  ["bvi", "Building"],
-  ["rvi", "Road"]
-];
+const SEGMENTATION_STYLE: Array<[SegmentationMetric, string]> = INDICATORS.map((item) => [item.key, item.label]);
 
 const PERCEPTION_STYLE: PerceptionMetric[] = ["safety", "lively", "wealthy", "beautiful", "boring", "depressing"];
 
@@ -130,9 +129,6 @@ export function LayerPanel(props: LayerPanelProps) {
           />
         ))}
       </ol>
-      {layers.length <= 1 ? (
-        <p className="panel-page__caption">Add your own data, or import it from the Analysis panel. New layers appear on top.</p>
-      ) : null}
     </section>
   );
 }
@@ -151,6 +147,7 @@ function LayerCard({
   onMove,
   onReorder,
   onStyleMetric,
+  onMinValue,
   icons
 }: LayerPanelProps & {
   layer: UrbanSenseLayer;
@@ -165,10 +162,15 @@ function LayerCard({
   const canDelete = layer.type !== "boundary" && layer.type !== "route";
   const styleOptions: Array<[string, string]> =
     layer.type === "segmentation_result"
-      ? SEGMENTATION_STYLE.filter(([metric]) => !layer.segmentationMetrics || layer.segmentationMetrics.includes(metric))
+      ? [
+          ...(layer.clusterProfiles ? [["cluster", "Cluster"] as [string, string]] : []),
+          ...SEGMENTATION_STYLE.filter(([metric]) => !layer.segmentationMetrics || layer.segmentationMetrics.includes(metric))
+        ]
       : layer.type === "perception_result"
-        ? PERCEPTION_STYLE.map((metric) => [metric, metric[0].toUpperCase() + metric.slice(1)])
+        ? PERCEPTION_STYLE.filter((metric) => !layer.perceptionMetrics || layer.perceptionMetrics.includes(metric)).map((metric) => [metric, metric[0].toUpperCase() + metric.slice(1)])
         : [];
+
+  const filterIndicator = layer.type === "segmentation_result" ? INDICATORS.find((item) => item.key === (layer.visualizationMetric ?? "gvi")) : undefined;
 
   const act = (run: () => void) => () => {
     run();
@@ -246,13 +248,41 @@ function LayerCard({
           <span>Colour by</span>
           <select
             value={layer.visualizationMetric ?? styleOptions[0][0]}
-            onChange={(event) => onStyleMetric(layer.id, event.target.value as SegmentationMetric | PerceptionMetric)}
+            onChange={(event) => {
+              onStyleMetric(layer.id, event.target.value as SegmentationMetric | PerceptionMetric | "cluster");
+              onMinValue(layer.id, undefined);
+            }}
           >
             {styleOptions.map(([value, label]) => (
               <option key={value} value={value}>{label}</option>
             ))}
           </select>
         </label>
+      ) : null}
+      {filterIndicator ? (
+        <label className="layer-card__opacity">
+          <span>Min {filterIndicator.short}</span>
+          <input
+            type="range"
+            min={0}
+            max={filterIndicator.max}
+            step={filterIndicator.max / 100}
+            value={layer.minValue ?? 0}
+            aria-label={`Minimum ${filterIndicator.label} shown for ${layer.name}`}
+            onChange={(event) => onMinValue(layer.id, Number(event.target.value) || undefined)}
+          />
+          <output>{formatIndicator(filterIndicator.key, layer.minValue ?? 0)}</output>
+        </label>
+      ) : null}
+      {layer.clusterProfiles && layer.visualizationMetric === "cluster" ? (
+        <ul className="layer-card__legend">
+          {layer.clusterProfiles.map((profile, index) => (
+            <li key={index}>
+              <span style={{ background: CLUSTER_COLORS[index % CLUSTER_COLORS.length] }} />
+              {index + 1} · {profile.label} ({profile.size})
+            </li>
+          ))}
+        </ul>
       ) : null}
       {menuOpen ? (
         <div className="layer-card__menu" role="menu">

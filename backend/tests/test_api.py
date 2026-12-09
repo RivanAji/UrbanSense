@@ -198,3 +198,18 @@ def test_photo_folder_import(tmp_path):
     assert body["photo_count"] == 2
     assert body["points_geojson"]["features"][0]["geometry"] is None
     assert missing.status_code == 400
+
+
+def test_segmentation_indicators_and_view_average():
+    from app.provider_adapters import segmentation_indicators
+
+    out = segmentation_indicators({"vegetation": 0.3, "terrain": 0.1, "sky": 0.2, "road": 0.2, "sidewalk": 0.1, "fence": 0.1})
+    assert out["gvi"] == 0.3 and "gvi_terrain" not in out and out["svi"] == 0.2
+    assert out["walkability"] == 1.0
+    assert out["enclosure"] == 0.4
+    assert 2.2 < out["entropy"] < 2.5
+
+    views = [{"properties": {"metric_type": "view_index", "view_count": 2, "source_sample_id": "p1", "sample_id": f"p1_{h}",
+                             **segmentation_indicators(r)}} for h, r in enumerate([{"vegetation": 1.0}, {"road": 1.0}])]
+    merged = services.aggregate_view_index({"type": "FeatureCollection", "features": views})["features"][0]["properties"]
+    assert merged["gvi"] == 0.5 and merged["rvi"] == 0.5 and merged["walkability"] == 0.0

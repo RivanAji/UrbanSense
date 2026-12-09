@@ -22,6 +22,9 @@ from .provider_adapters import (
     run_global_streetscape_download,
     run_onnx_perception,
     run_onnx_segmentation,
+    SEGMENTATION_CLASSES,
+    class_key,
+    segmentation_indicators,
     run_zensvi_download,
     transform_google_images,
     legacy_view,
@@ -375,7 +378,7 @@ def run_segmentation(
     job = store.read_job(job_id)
     source = job["layers"].get(input_layer_id) or first_imagery_layer(job)
     result = aggregate_view_index(run_onnx_segmentation(source, store.dir(job_id), models.require(SEGMENTATION_MODEL_ID), progress))
-    summary = summarize(result, ["gvi", "bvi", "svi", "rvi", "other", "total"])
+    summary = summarize(result, SEGMENTATION_KEYS)
     failed_count = int(result.get("properties", {}).get("failed_count", 0))
     job["results"]["segmentation"] = result
     store.write_job(job_id, job)
@@ -388,7 +391,10 @@ def run_segmentation(
     }
 
 
-SEGMENTATION_KEYS = ["gvi", "bvi", "svi", "rvi", "other", "total"]
+SEGMENTATION_KEYS = [
+    "gvi", "svi", "bvi", "rvi", "enclosure", "walkability", "entropy",
+    *[class_key(label) for label in SEGMENTATION_CLASSES],
+]
 
 
 def aggregate_view_index(result: dict[str, Any]) -> dict[str, Any]:
@@ -412,10 +418,14 @@ def aggregate_view_index(result: dict[str, Any]) -> dict[str, Any]:
             key: value for key, value in first["properties"].items()
             if key not in {"heading", "pitch", "view_index"}
         }
-        for key in SEGMENTATION_KEYS:
-            values = [feature["properties"].get(key) for feature in features if isinstance(feature["properties"].get(key), (int, float))]
+        # Average class shares over the views, then derive indicators from the averaged shares (Macau convention).
+        shares = {}
+        for label in SEGMENTATION_CLASSES:
+            values = [feature["properties"].get(class_key(label)) for feature in features]
+            values = [value for value in values if isinstance(value, (int, float))]
             if values:
-                properties[key] = round(sum(values) / len(values), 4)
+                shares[label] = sum(values) / len(values)
+        properties.update(segmentation_indicators(shares))
         properties.update({
             "sample_id": source_id,
             "views_used": len(features),
@@ -469,7 +479,7 @@ def report(job_id: str, store: JobStore) -> dict[str, Any]:
         "point_count": len(imagery["features"]) if imagery else 0,
         "processed_count": len((segmentation or perception or {"features": []})["features"]),
         "failed_count": 0,
-        "segmentation_summary": summarize(segmentation, ["gvi", "bvi", "svi", "rvi", "other", "total"]) if segmentation else {},
+        "segmentation_summary": summarize(segmentation, SEGMENTATION_KEYS) if segmentation else {},
         "perception_summary": summarize(perception, ["safety", "lively", "beautiful", "wealthy", "boring", "depressing"]) if perception else {},
         "exports": {"csv": f"/api/export/{job_id}.csv", "geojson": f"/api/export/{job_id}.geojson"},
     }

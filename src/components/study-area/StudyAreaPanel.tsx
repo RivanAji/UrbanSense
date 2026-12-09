@@ -46,7 +46,7 @@ export function StudyAreaPanel(props: StudyAreaPanelProps) {
       </div>
       {mode === "radius" ? (
         <>
-          <p>Click the map to move the center. UrbanSense looks for street imagery and map data inside the circle.</p>
+          <p>Click the map to move the center and observe inside the circle.</p>
           <RadiusControl radiusKilometers={props.radiusKilometers} onRadiusChange={props.onRadiusChange} />
         </>
       ) : (
@@ -78,17 +78,24 @@ function RouteControls({
       <p>
         {drawing
           ? "Click the map to add points along the path. Double-click or press Finish to end it."
-          : "Draw the path you want to observe, from start (A) to end (B). Imagery is sampled along it."}
+          : "Draw the path you want to observe, from start (A) to end (B)."}
       </p>
       <div className="route-controls__actions">
-        <button className="button" type="button" aria-pressed={drawing} onClick={() => onDrawingChange(!drawing)}>
-          {drawing ? "Finish route" : hasRoute ? "Continue drawing" : "Draw route"}
+        <button
+          className="button route-controls__icon"
+          type="button"
+          aria-pressed={drawing}
+          aria-label={drawing ? "Finish route" : hasRoute ? "Continue drawing" : "Draw route"}
+          title={drawing ? "Finish route" : hasRoute ? "Continue drawing" : "Draw route"}
+          onClick={() => onDrawingChange(!drawing)}
+        >
+          <RouteIcon d={drawing ? "M5 12l5 5L20 7" : "M4 20l4-1 11-11-3-3L5 16l-1 4zM14 6l3 3"} />
         </button>
-        <button className="button button--secondary" type="button" disabled={!route.length} onClick={onUndoPoint}>
-          Undo point
+        <button className="button button--secondary route-controls__icon" type="button" aria-label="Undo point" title="Undo point" disabled={!route.length} onClick={onUndoPoint}>
+          <RouteIcon d="M9 14L4 9l5-5M4 9h11a5 5 0 010 10h-3" />
         </button>
-        <button className="button button--secondary" type="button" disabled={!route.length} onClick={onClearRoute}>
-          Clear
+        <button className="button button--secondary route-controls__icon" type="button" aria-label="Clear route" title="Clear route" disabled={!route.length} onClick={onClearRoute}>
+          <RouteIcon d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" />
         </button>
       </div>
       {lineLayers.length ? (
@@ -119,7 +126,6 @@ function RouteControls({
           onChange={(event) => onCorridorChange(Number(event.target.value))}
         />
       </label>
-      <p className="panel-page__caption">OpenStreetMap downloads and the solid / void analysis use this corridor as the study area.</p>
 
       <label className="field">
         <span>Sample every (meters)</span>
@@ -134,7 +140,14 @@ function RouteControls({
       <button className="button" type="button" disabled={!hasRoute || drawing} onClick={onSamplePoints}>
         Create {pointCount || ""} sample points
       </button>
-      <p className="panel-page__caption">Then fetch street imagery for these points from the Analysis panel.</p>
     </div>
+  );
+}
+
+function RouteIcon({ d }: { d: string }) {
+  return (
+    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d={d} />
+    </svg>
   );
 }

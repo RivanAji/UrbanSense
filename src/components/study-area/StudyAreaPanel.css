@@ -51,3 +51,10 @@
 .route-controls .panel-page__caption {
   margin: -8px 0 16px;
 }
+
+.route-controls__icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  padding: 0;
+}

@@ -384,7 +384,7 @@ def run_onnx_segmentation(
         if feature.get("properties", {}).get("view") == "fisheye":
             # View factors count only the sky hemisphere disc, not the black corners (Biljecki et al. 2023).
             pixels = label_map[fisheye_mask(*label_map.shape[:2])]
-        grouped = group_segmentation_ratios(onnx_engine.pixel_ratios(pixels, labels))
+        grouped = segmentation_indicators(onnx_engine.pixel_ratios(pixels, labels))
         if not grouped:
             failed_count += 1
             continue
@@ -471,28 +471,36 @@ def run_onnx_perception(
     return {"type": "FeatureCollection", "features": features, "properties": {"failed_count": failed_count}}
 
 
-def group_segmentation_ratios(values: dict[str, float]) -> dict[str, float]:
-    if not values:
+# Cityscapes classes reported per point (train excluded: it is noise for street scenes).
+SEGMENTATION_CLASSES = [
+    "vegetation", "terrain", "sky", "building", "wall", "fence", "road", "sidewalk", "person", "rider",
+    "car", "truck", "bus", "bicycle", "motorcycle", "pole", "traffic light", "traffic sign",
+]
+
+
+def class_key(label: str) -> str:
+    return "cls_" + label.replace(" ", "_")
+
+
+def segmentation_indicators(ratios: dict[str, float]) -> dict[str, float]:
+    """Class proportions (piksel kelas / piksel valid) -> cls_* keys plus derived indicators.
+
+    ratios must already be shares of all valid pixels and sum to ~1.
+    """
+    if not ratios or sum(ratios.values()) <= 0:
         return {}
-    groups = {
-        "gvi": {"vegetation", "terrain"},
-        "bvi": {"building", "wall", "fence"},
-        "svi": {"sky"},
-        "rvi": {"road", "sidewalk", "parking", "rail track"},
-    }
-    total = sum(max(value, 0.0) for value in values.values())
-    if total <= 0:
-        return {}
-    normalized = {key: max(value, 0.0) / total for key, value in values.items()}
-    grouped = {
-        metric: sum(value for label, value in normalized.items() if label in labels)
-        for metric, labels in groups.items()
-    }
-    grouped["other"] = max(0.0, 1.0 - sum(grouped.values()))
-    grouped_total = sum(grouped.values()) or 1.0
-    grouped = {key: round(value / grouped_total, 4) for key, value in grouped.items()}
-    grouped["total"] = round(sum(grouped.values()), 4)
-    return grouped
+    p = lambda label: float(ratios.get(label, 0.0))
+    out = {class_key(label): round(p(label), 4) for label in SEGMENTATION_CLASSES}
+    out["gvi"] = round(p("vegetation"), 4)
+    out["svi"] = round(p("sky"), 4)  # Sky View Factor proxy
+    out["bvi"] = round(p("building"), 4)
+    out["rvi"] = round(p("road"), 4)
+    out["enclosure"] = round(sum(p(label) for label in (
+        "building", "wall", "fence", "pole", "traffic light", "traffic sign", "vegetation")), 4)
+    if p("road") > 0:
+        out["walkability"] = round((p("fence") + p("sidewalk")) / p("road"), 4)
+    out["entropy"] = round(float(-sum(p(l) * np.log2(p(l)) for l in SEGMENTATION_CLASSES if p(l) > 0)), 4)
+    return out
 
 
 def write_points_csv(points: list[dict[str, Any]], path: Path) -> None:

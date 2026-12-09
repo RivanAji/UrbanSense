@@ -26,7 +26,7 @@ The frontend defaults to `http://localhost:8000` for API calls. Set `VITE_URBANS
 
 ## Desktop app (Windows, macOS, Linux)
 
-The desktop build wraps the same frontend in Electron and runs the backend as a frozen sidecar (`urbansense-core`) with ONNX models instead of PyTorch. Plan and decisions: [docs/PRD-UrbanSense-Desktop.md](docs/PRD-UrbanSense-Desktop.md). End-user install guide: [docs/INSTALL.md](docs/INSTALL.md).
+The desktop build wraps the same frontend in a Tauri shell written in Rust (`src-tauri/`) and runs the backend as a frozen sidecar (`urbansense-core`) with ONNX models instead of PyTorch. Tauri uses the system webview, so it needs far less memory than a bundled Chromium. The older Electron shell is still in `electron/` and still built by `.github/workflows/desktop.yml`. Plan and decisions: [docs/PRD-UrbanSense-Desktop.md](docs/PRD-UrbanSense-Desktop.md). End-user install guide: [docs/INSTALL.md](docs/INSTALL.md).
 
 ```bash
 # 1. Export models once (needs torch; see tools/export_models/export.py)
@@ -39,12 +39,12 @@ cd backend && uv venv --python 3.12 .venv-core && uv pip install --python .venv-
 .venv-core/bin/pyinstaller --noconfirm urbansense-core.spec
 cd ..
 
-# 3. Run, or build an installer for this OS into release/
-npm run desktop
-npm run desktop:dist
+# 3. Run, or build an installer for this OS into Installer/
+npm run desktop:tauri
+npm run installer:mac
 ```
 
-Installers for all three OSes are built by `.github/workflows/desktop.yml` (manual run, or push a `v*` tag). It downloads the bundled segmentation model from the `models-v1` release, which `tools/export_models/prepare_release_assets.sh` prepares.
+`.github/workflows/installer.yml` builds the Tauri installers for macOS (Apple Silicon and Intel) and Windows; `.github/workflows/desktop.yml` still builds the Electron ones for all three OSes (manual run, or push a `v*` tag). It downloads the bundled segmentation model from the `models-v1` release, which `tools/export_models/prepare_release_assets.sh` prepares.
 
 ## Data Policy
 

@@ -1,5 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <circle cx="16" cy="16" r="12" fill="#8bc7ff"/>
-  <circle cx="16" cy="16" r="7" fill="#0080ff"/>
-  <circle cx="16" cy="16" r="3" fill="#0b1220"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- UrbanSense: an eye at street level; the iris is split by the horizon. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1f5a4b"/>
+      <stop offset="1" stop-color="#0c2b24"/>
+    </linearGradient>
+    <linearGradient id="white" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e3ece8"/>
+    </linearGradient>
+    <clipPath id="iris"><circle cx="512" cy="512" r="150"/></clipPath>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)"/>
+  <path d="M180 512 C 290 330, 412 280, 512 280 C 612 280, 734 330, 844 512 C 734 694, 612 744, 512 744 C 412 744, 290 694, 180 512 Z" fill="url(#white)"/>
+  <g clip-path="url(#iris)">
+    <rect x="352" y="352" width="320" height="160" fill="#5fae8e"/>
+    <rect x="352" y="512" width="320" height="160" fill="#22705a"/>
+  </g>
+  <circle cx="512" cy="512" r="60" fill="#0b211c"/>
+  <circle cx="548" cy="478" r="17" fill="#ffffff"/>
 </svg>

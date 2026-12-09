@@ -14,11 +14,14 @@
     "build:desktop-web": "tsc && vite build --base ./",
     "build:sidecar": "cd backend && pyinstaller --noconfirm urbansense-core.spec",
     "desktop": "npm run build:desktop-web && electron .",
-    "desktop:dist": "npm run build:desktop-web && electron-builder --publish never"
+    "desktop:dist": "npm run build:desktop-web && electron-builder --publish never",
+    "desktop:tauri": "npm run build:desktop-web && tauri dev",
+    "installer:mac": "npm run build:desktop-web && tauri build --bundles dmg && mkdir -p Installer && cp src-tauri/target/release/bundle/dmg/*.dmg Installer/"
   },
   "devDependencies": {
     "@eslint/js": "^9.33.0",
     "@playwright/test": "^1.54.2",
+    "@tauri-apps/cli": "^2.13.0",
     "@testing-library/jest-dom": "^6.6.4",
     "@testing-library/react": "^16.3.0",
     "@turf/turf": "^7.2.0",

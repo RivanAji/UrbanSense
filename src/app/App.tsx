@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { area } from "@turf/turf";
 import type { Feature, FeatureCollection, Geometry, MultiPolygon, Polygon, Position } from "geojson";
 import {
@@ -18,6 +18,8 @@ import { DEFAULT_CORRIDOR_METERS, projectOntoRoute, routeCorridor, routeFeatures
 import { RouteProfile, type ProfileRow, type ProfileSample } from "../components/route-profile/RouteProfile";
 import type { RadiusKilometers } from "../features/catchment/catchment.types";
 import { createCatchmentCircle } from "../features/catchment/catchment.utils";
+import { CLUSTER_COLORS, describeCluster, kmeans } from "../features/cluster/kmeans";
+import { CLASS_GROUPS, formatIndicator, indicatorTooltip, INDICATOR_GROUPS, INDICATOR_ICONS, INDICATORS, type IndicatorKey } from "../features/segmentation/indicators";
 import { calculateFigureGroundMetrics, clipToSite } from "../features/figure-ground/figureGround.utils";
 import type { FigureGroundMetrics } from "../features/figure-ground/figureGround.types";
 import type {
@@ -28,7 +30,6 @@ import type {
   ProviderId,
   PerceptionMetric,
   SegmentationMetric,
-  SegmentationSample,
   SegmentationSummary,
   UrbanSenseLayer,
   ViewSettings
@@ -51,15 +52,33 @@ type AnalysisView =
   | "segmentation"
   | "perception"
   | "figure_ground"
-  | "catchment_area"
+  | "cluster"
   | "photo_folder";
 
 type IconName =
+  | "osm"
+  | "pegman"
+  | "camera"
+  | "car"
+  | "globe"
+  | "points"
+  | "heat"
+  | "cluster"
+  | "tree"
+  | "sun"
+  | "enclosure"
+  | "walk"
+  | "entropy"
+  | "flower"
   | "radius"
   | "layers"
   | "report"
   | "download"
   | "panel"
+  | "panelHideLeft"
+  | "panelShowLeft"
+  | "panelHideRight"
+  | "panelShowRight"
   | "plus"
   | "eye"
   | "eyeOff"
@@ -86,6 +105,8 @@ type ReportMetric = {
   label: string;
   value?: number;
   colors: [string, string];
+  /** Label for the 0–1 value; defaults to a percentage. */
+  display?: string;
 };
 
 const leftTools: Array<{ id: LeftTool; label: string; icon: IconName }> = [
@@ -130,14 +151,14 @@ function App() {
   const [osmSource, setOsmSource] = useState<OsmSource>("auto");
   const [gsSubset, setGsSubset] = useState<"all_data" | "manual_labels" | "train" | "test" | "img_tar">("manual_labels");
   const [pointSpacingMeters, setPointSpacingMeters] = useState(50);
-  const [walkingMinutes, setWalkingMinutes] = useState(5);
-  const [walkingSpeedKmh, setWalkingSpeedKmh] = useState(4);
   const [heatmapAttribute, setHeatmapAttribute] = useState("gvi");
   const [apiKey, setApiKey] = useState("");
   const [rememberApiKey, setRememberApiKey] = useState(false);
   const [viewSettings, setViewSettings] = useState<ViewSettings>(DEFAULT_VIEW);
-  const [segmentationMetrics, setSegmentationMetrics] = useState<SegmentationMetric[]>([...SEGMENTATION_METRICS]);
-  const [perceptionMetric, setPerceptionMetric] = useState<PerceptionMetric>("safety");
+  const [clusterK, setClusterK] = useState(4);
+  const [clusterFeatures, setClusterFeatures] = useState<IndicatorKey[]>(["gvi", "svi", "bvi", "rvi", "enclosure", "walkability"]);
+  const [segmentationMetrics, setSegmentationMetrics] = useState<SegmentationMetric[]>(["gvi", "svi", "bvi", "rvi"]);
+  const [perceptionMetrics, setPerceptionMetrics] = useState<PerceptionMetric[]>(() => PERCEPTION_ROWS.map((row) => row.key));
   useEffect(() => {
     window.urbansenseDesktop?.getSecret("mapillary_api_key").then((saved) => {
       if (saved) {
@@ -209,7 +230,7 @@ function App() {
   const visibleLayers = useMemo(() => layers.filter((layer) => layer.visible), [layers]);
   const boundaryLayers = layers.filter((layer) => layer.type === "boundary");
   const pointLayers = layers.filter((layer) => layer.type === "point_sample");
-  const lineLayers = layers.filter((layer) => hasLineGeometry(layer.geojson) && !isIsochroneLayer(layer));
+  const lineLayers = layers.filter((layer) => hasLineGeometry(layer.geojson));
   const imageryLayers = layers.filter((layer) => layer.type === "street_imagery");
   // Route profile: result points near the route, ordered A to B.
   const routeProfile = useMemo(() => {
@@ -240,13 +261,15 @@ function App() {
       const metrics = segLayer.segmentationMetrics ?? SEGMENTATION_METRICS;
       collect(segLayer, metrics);
       for (const chip of SEGMENTATION_CHIPS.filter((item) => metrics.includes(item.metric))) {
-        rows.push({ key: chip.metric, label: chip.label, color: chip.color, scale: (v) => v, format: (v) => `${(v * 100).toFixed(0)}%` });
+        const max = INDICATORS.find((item) => item.key === chip.metric)?.max ?? 1;
+        rows.push({ key: chip.metric, label: chip.label, color: chip.color, scale: (v) => Math.min(1, v / max), format: (v) => formatIndicator(chip.metric, v) });
       }
     }
     if (perLayer) {
-      collect(perLayer, PERCEPTION_ROWS.map((row) => row.key));
+      const kept = PERCEPTION_ROWS.filter((row) => !perLayer.perceptionMetrics || perLayer.perceptionMetrics.includes(row.key));
+      collect(perLayer, kept.map((row) => row.key));
       // Perception scores run 1 to 9.
-      for (const row of PERCEPTION_ROWS) rows.push({ ...row, scale: (v) => (v - 1) / 8, format: (v) => v.toFixed(1) });
+      for (const row of kept) rows.push({ ...row, scale: (v) => (v - 1) / 8, format: (v) => v.toFixed(1) });
     }
     const samples = [...byKey.values()].sort((a, b) => a.km - b.km);
     return samples.length ? { lengthKm: routeLengthKm(route), samples, rows } : null;
@@ -575,36 +598,57 @@ function App() {
     finishProcessing();
   }
 
-  async function handleGenerateIsochrone() {
-    setError(null);
-    const inputLayer = lineLayers.find((layer) => layer.id === selectedLayerId) ?? lineLayers[0];
+  function handleCluster() {
+    const inputLayer = layers.find((layer) => layer.id === selectedLayerId && layer.type === "segmentation_result") ?? layers.find((layer) => layer.type === "segmentation_result" && !layer.clusterProfiles);
     if (!inputLayer?.geojson) {
-      setError("Select an OSM street or uploaded line network first.");
+      setError("Run segmentation first, then pick its result layer.");
       return;
     }
-    const minutes = Math.max(1, walkingMinutes);
-    const speedKmh = Math.max(0.5, walkingSpeedKmh);
-    const distanceKm = (speedKmh * minutes) / 60;
-    beginProcessing("Preparing temporary files", `${minutes} min · ${speedKmh} km/h network isochrone`);
+    const collection = toFeatureCollection(inputLayer.geojson);
+    const points = collection.features.filter((feature) => feature.geometry?.type === "Point");
+    const rows = points.map((feature) => clusterFeatures.map((key) => {
+      const value = feature.properties?.[key];
+      return typeof value === "number" ? value : null;
+    }));
     try {
-      await waitForPaint();
-      const geojson = generateNetworkIsochrone(toFeatureCollection(inputLayer.geojson), center, distanceKm, minutes, speedKmh);
-      const layerId = `isochrone_${Date.now()}`;
+      setError(null);
+      const { labels, profiles, sizes } = kmeans(rows, clusterK);
+      const complete = rows.filter((row) => row.every((value) => value != null)) as number[][];
+      const overall = clusterFeatures.map((_, d) => complete.reduce((sum, row) => sum + row[d], 0) / complete.length);
+      const spread = clusterFeatures.map((_, d) => Math.sqrt(complete.reduce((sum, row) => sum + (row[d] - overall[d]) ** 2, 0) / complete.length));
+      const names = clusterFeatures.map((key) => INDICATORS.find((item) => item.key === key)?.short ?? key);
+      const clusterProfiles = profiles.map((profile, index) => ({
+        label: describeCluster(profile, overall, spread, names),
+        size: sizes[index],
+        means: Object.fromEntries(clusterFeatures.map((key, d) => [key, profile[d]]))
+      }));
+      const layerId = `cluster_${Date.now()}`;
       upsertLayer({
         id: layerId,
-        name: `${minutes} min Network Isochrone`,
-        type: "vector",
+        name: `K-Means (k=${clusterK}) of ${inputLayer.name}`,
+        type: "segmentation_result",
         status: "RESULT",
         visible: true,
         source: "analysis",
-        geojson,
-        createdAt: new Date().toISOString()
+        geojson: {
+          type: "FeatureCollection",
+          features: points.map((feature, index) => ({
+            ...feature,
+            properties: {
+              ...feature.properties,
+              cluster: labels[index] < 0 ? null : labels[index] + 1,
+              cluster_label: labels[index] < 0 ? "No data" : clusterProfiles[labels[index]].label
+            }
+          }))
+        },
+        createdAt: new Date().toISOString(),
+        jobId: inputLayer.jobId,
+        visualizationMetric: "cluster",
+        segmentationMetrics: inputLayer.segmentationMetrics,
+        clusterProfiles
       });
-      setSelectedLayerId(layerId);
-      finishProcessing();
-    } catch (isochroneError) {
-      setError(isochroneError instanceof Error ? isochroneError.message : "Isochrone failed");
-      finishProcessing("Failed");
+    } catch (clusterError) {
+      setError(clusterError instanceof Error ? clusterError.message : "Clustering failed");
     }
   }
 
@@ -687,7 +731,7 @@ function App() {
     upsertLayer({
       id: `segmentation_${Date.now()}`,
       name: all
-        ? "All View Indexes Result"
+        ? "All Segmentation Indicators"
         : metrics.length === 1
           ? `${segmentationLabel(metrics[0], metricType)} Result`
           : `${metrics.map((metric) => metric.toUpperCase()).join(" + ")} Result`,
@@ -706,9 +750,11 @@ function App() {
       jobId: jobId ?? current.jobId,
       processedCount: summary.count,
       failedCount: summary.failed_count ?? current.failedCount,
-      segmentation: normalizeSegmentationSummary(summary),
+      segmentation: summary,
       segmentationMetrics: metrics,
-      segmentationSamples: extractSegmentationSamples(geojson)
+      segmentationSamples: geojson.features.map((feature) =>
+        Object.fromEntries(INDICATORS.map((item) => [item.key, Math.min(1, numberProperty(feature.properties?.[item.key]) / item.max)]))
+      )
     }));
     finishProcessing();
   }
@@ -732,9 +778,21 @@ function App() {
   }
 
   function addPerceptionLayer(geojson: FeatureCollection, summary: PerceptionSummary, jobId?: string) {
+    const metrics = perceptionMetrics;
+    const all = metrics.length === PERCEPTION_ROWS.length;
+    // The model scores all six in one pass; keep only the picked ones.
+    const dropped = PERCEPTION_ROWS.map((row) => row.key).filter((key) => !metrics.includes(key));
+    geojson = {
+      ...geojson,
+      features: geojson.features.map((feature) => {
+        const properties = { ...feature.properties };
+        for (const key of dropped) delete properties[key];
+        return { ...feature, properties };
+      })
+    };
     upsertLayer({
       id: `perception_${Date.now()}`,
-      name: `${perceptionLabel(perceptionMetric)} Perception`,
+      name: all ? "All Perception Result" : metrics.length === 1 ? `${perceptionLabel(metrics[0])} Perception` : `${metrics.map(perceptionLabel).join(" + ")} Perception`,
       type: "perception_result",
       status: "RESULT",
       visible: true,
@@ -742,7 +800,8 @@ function App() {
       geojson,
       createdAt: new Date().toISOString(),
       jobId,
-      visualizationMetric: perceptionMetric
+      visualizationMetric: metrics[0],
+      perceptionMetrics: metrics
     });
     setReport((current) => ({
       ...current,
@@ -799,7 +858,7 @@ function App() {
     <main className={`app-shell ${analysisOpen ? "" : "app-shell--analysis-collapsed"} ${toolsOpen ? "" : "app-shell--tools-collapsed"}`}>
       <header className={`app-header app-header--${window.urbansenseDesktop?.platform ?? "web"}`}>
         <div className="app-header__brand">
-          <span className="app-header__mark" aria-hidden="true" />
+          <img className="app-header__mark" src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" />
           <span>UrbanSense</span>
         </div>
       </header>
@@ -845,6 +904,7 @@ function App() {
                 onMove={moveLayer}
                 onReorder={reorderLayer}
                 onStyleMetric={(layerId, metric) => overrideLayer(layerId, { visualizationMetric: metric })}
+                onMinValue={(layerId, minValue) => overrideLayer(layerId, { minValue })}
                 onUploadCsv={(file) => void handleUploadCsv(file)}
                 onUploadGeoJson={(file) => void handleUploadGeoJson(file)}
                 icons={{ zoom: <Icon name="zoom" />, eye: <Icon name="eye" />, eyeOff: <Icon name="eyeOff" />, trash: <Icon name="trash" />, plus: <Icon name="plus" /> }}
@@ -878,12 +938,12 @@ function App() {
               aria-label={analysisOpen ? "Hide analysis panel" : "Show analysis panel"}
               onClick={() => setAnalysisOpen((value) => !value)}
             >
-              <Icon name="panel" />
+              <Icon name="panelHideRight" />
               {analysisOpen ? <span>Analysis</span> : null}
             </button>
           </div>
           {analysisOpen && error ? <p className="analysis-panel__error" role="status">{error}</p> : null}
-            {analysisOpen && analysisView === "home" ? <AnalysisHome onNavigate={setAnalysisView} onSegmentationMetric={(metric) => setSegmentationMetrics([metric])} onPerceptionMetric={setPerceptionMetric} /> : null}
+            {analysisOpen && analysisView === "home" ? <AnalysisHome onNavigate={setAnalysisView} onSegmentationMetric={setSegmentationMetrics} onPerceptionMetric={(metric) => setPerceptionMetrics([metric])} /> : null}
           {analysisOpen && analysisView === "osm" ? (
             <ProviderPanel
               title="OpenStreetMap"
@@ -957,7 +1017,7 @@ function App() {
           ) : null}
           {analysisOpen && analysisView === "segmentation" ? (
             <AnalysisRunPanel
-              title="Segmentation"
+              title={["enclosure", "walkability", "entropy"].includes(segmentationMetrics[0]) ? "Composite Index" : "Segmentation"}
               label="Street Imagery Layers"
               layers={imageryLayers}
               selectedLayerId={selectedLayerId}
@@ -975,8 +1035,8 @@ function App() {
               layers={imageryLayers}
               selectedLayerId={selectedLayerId}
               setSelectedLayerId={setSelectedLayerId}
-              perceptionMetric={perceptionMetric}
-              setPerceptionMetric={setPerceptionMetric}
+              perceptionMetrics={perceptionMetrics}
+              setPerceptionMetrics={setPerceptionMetrics}
               onRun={() => void handlePerception()}
               onBack={() => setAnalysisView("home")}
             />
@@ -999,16 +1059,17 @@ function App() {
               onBack={() => setAnalysisView("home")}
             />
           ) : null}
-          {analysisOpen && analysisView === "catchment_area" ? (
-            <CatchmentPanel
-              layers={lineLayers}
+          {analysisOpen && analysisView === "cluster" ? (
+            <ClusterPanel
+              layers={layers.filter((layer) => layer.type === "segmentation_result" && !layer.clusterProfiles)}
               selectedLayerId={selectedLayerId}
               setSelectedLayerId={setSelectedLayerId}
-              walkingMinutes={walkingMinutes}
-              setWalkingMinutes={setWalkingMinutes}
-              walkingSpeedKmh={walkingSpeedKmh}
-              setWalkingSpeedKmh={setWalkingSpeedKmh}
-              onRun={handleGenerateIsochrone}
+              k={clusterK}
+              setK={setClusterK}
+              features={clusterFeatures}
+              setFeatures={setClusterFeatures}
+              result={layers.find((layer) => layer.clusterProfiles && layer.visible)}
+              onRun={handleCluster}
               onBack={() => setAnalysisView("home")}
             />
           ) : null}
@@ -1020,7 +1081,7 @@ function App() {
             aria-label="Show tools panel"
             onClick={() => setToolsOpen(true)}
           >
-            <Icon name="layers" />
+            <Icon name="panelShowLeft" />
           </button>
         ) : null}
         {!analysisOpen ? (
@@ -1030,7 +1091,7 @@ function App() {
             aria-label="Show analysis panel"
             onClick={() => setAnalysisOpen(true)}
           >
-            <Icon name="panel" />
+            <Icon name="panelShowRight" />
           </button>
         ) : null}
       </section>
@@ -1046,6 +1107,7 @@ function App() {
           </span>
         ) : null}
         <span className="status-bar__meta">Results are temporary for 60 min. Export to keep them.</span>
+        <span className="status-bar__credit">Rivan Aji · ITS</span>
       </footer>
     </main>
   );
@@ -1067,18 +1129,16 @@ function ToolTabs({ activeTool, onChange, onHide }: { activeTool: LeftTool; onCh
         </button>
       ))}
       <button className="tool-tabs__button" type="button" aria-label="Hide tools panel" title="Hide panel" onClick={onHide}>
-        <Icon name="panel" />
+        <Icon name="panelHideLeft" />
       </button>
     </nav>
   );
 }
 
 function ReportPanel({ report }: { report: AnalysisReport }) {
-  const segmentation = report.segmentation ? normalizeSegmentationSummary(report.segmentation) : undefined;
   return (
     <section className="panel-page" aria-labelledby="report-heading">
       <h1 id="report-heading">Report</h1>
-      <p>These descriptive statistics are displayed based on the results of the selected analysis.</p>
       <dl className="report-grid">
         <Metric label="Sampled points" value={report.pointCount} />
         <Metric label="Processed images" value={report.processedCount} />
@@ -1086,22 +1146,11 @@ function ReportPanel({ report }: { report: AnalysisReport }) {
         <Metric label="Data source" value={report.source ?? "Not prepared"} />
       </dl>
       {report.figureGround ? <FigureGroundReport metrics={report.figureGround} /> : null}
-      {segmentation ? (
-        <>
-          <h2>Segmentation</h2>
-          <ResultInfographics
-            defaultMetric={report.segmentationMetrics?.[0] ?? "gvi"}
-            metrics={segmentationReportMetrics(segmentation).filter(
-              (metric) => !report.segmentationMetrics || report.segmentationMetrics.length === SEGMENTATION_METRICS.length || report.segmentationMetrics.includes(metric.key as SegmentationMetric)
-            )}
-            samples={report.segmentationSamples ?? []}
-            unitLabel="images"
-          />
-        </>
-      ) : null}
+      {report.segmentation ? <SegmentationAnalysis summary={report.segmentation} metrics={report.segmentationMetrics} samples={report.segmentationSamples ?? []} /> : null}
       {report.perception ? (
         <>
           <h2>Perception</h2>
+          <p className="panel-page__caption">Model-predicted (ResNet-50, Place Pulse 2.0, about 73.7% source accuracy, non-local annotators). Not the perception of local residents.</p>
           <ResultInfographics
             defaultMetric="safety"
             metrics={perceptionReportMetrics(report.perception)}
@@ -1111,6 +1160,68 @@ function ReportPanel({ report }: { report: AnalysisReport }) {
         </>
       ) : null}
     </section>
+  );
+}
+
+function SegmentationAnalysis({ summary, metrics, samples }: { summary: SegmentationSummary; metrics?: SegmentationMetric[]; samples: Array<Record<string, number>> }) {
+  const mean = (key: string) => summary[`mean_${key}`];
+  const shown = INDICATORS.filter((item) => !metrics || metrics.includes(item.key));
+  return (
+    <>
+      {shown.length ? (
+        <ResultInfographics
+          key={shown.map((item) => item.key).join()}
+          defaultMetric={shown[0].key}
+          metrics={shown.map((item) => {
+            const chip = SEGMENTATION_CHIP_BASE.find((c) => c.metric === item.key);
+            const color = chip?.color ?? "#62656c";
+            const value = mean(item.key);
+            return { key: item.key, label: item.short, value: value == null ? undefined : Math.min(1, value / item.max), colors: [color, color], display: formatIndicator(item.key, value) };
+          })}
+          samples={samples}
+          unitLabel="points"
+        />
+      ) : null}
+      <h2>Semantic Classes</h2>
+      <p className="panel-page__caption">Mean share of valid pixels per class, SegFormer (Cityscapes). Click a point on the map to see its mask overlay.</p>
+      {CLASS_GROUPS.map((group) => (
+        <section className="indicator-group" key={group.title}>
+          <h3>{group.title}</h3>
+          {group.classes.map(([key, label]) => {
+            const value = mean(`cls_${key}`) ?? 0;
+            return (
+              <div className="class-bar" key={key}>
+                <span>{label}</span>
+                <span className="class-bar__track"><span style={{ width: `${Math.min(100, value * 100)}%` }} /></span>
+                <span>{(value * 100).toFixed(1)}%</span>
+              </div>
+            );
+          })}
+        </section>
+      ))}
+      {INDICATOR_GROUPS.map((group) => {
+        const items = shown.filter((item) => item.group === group);
+        return items.length ? (
+          <section className="indicator-group" key={group}>
+            <h2>{group}</h2>
+            <dl>
+              {items.map((item) => (
+                <div className="indicator-row" key={item.key} title={indicatorTooltip(item)}>
+                  <dt>
+                    {item.label} <span className="indicator-row__short">{item.short}</span>
+                    {item.proxy ? <span className="indicator-row__proxy">visual proxy</span> : null}
+                  </dt>
+                  <dd>{formatIndicator(item.key, mean(item.key))}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+        ) : null;
+      })}
+      {shown.some((item) => item.key === "enclosure") && shown.some((item) => item.key === "gvi") ? (
+        <p className="panel-page__caption">Enclosure includes P_vegetation, so it correlates with GVI. Check multicollinearity (e.g. VIF) before using both in one statistical model.</p>
+      ) : null}
+    </>
   );
 }
 
@@ -1173,7 +1284,7 @@ function ResultInfographics({
         style={{ "--value": `${Math.round((selected.value ?? 0) * 100)}%`, "--tone": selected.colors[0] } as CSSProperties}
         onClick={() => setSelectedMetric(selected.key)}
       >
-        <strong>{formatRatio(selected.value)}</strong>
+        <strong>{selected.display ?? formatRatio(selected.value)}</strong>
         <span>{selected.label}</span>
       </button>
       <div className="segmentation-density" aria-label={`${selected.label} value density`}>
@@ -1200,7 +1311,7 @@ function ResultInfographics({
           >
             <span>{metric.label}</span>
             <i style={{ "--value": `${Math.round((metric.value ?? 0) * 100)}%`, "--from": metric.colors[0], "--to": metric.colors[1] } as CSSProperties} />
-            <b>{formatRatio(metric.value)}</b>
+            <b>{metric.display ?? formatRatio(metric.value)}</b>
           </button>
         ))}
       </div>
@@ -1247,11 +1358,11 @@ function AnalysisHome({
   onPerceptionMetric
 }: {
   onNavigate: (view: AnalysisView) => void;
-  onSegmentationMetric: (metric: SegmentationMetric) => void;
+  onSegmentationMetric: (metrics: SegmentationMetric[]) => void;
   onPerceptionMetric: (metric: PerceptionMetric) => void;
 }) {
-  const openSegmentation = (metric: SegmentationMetric) => {
-    onSegmentationMetric(metric);
+  const openSegmentation = (...metrics: SegmentationMetric[]) => {
+    onSegmentationMetric(metrics);
     onNavigate("segmentation");
   };
   const openPerception = (metric: PerceptionMetric) => {
@@ -1261,35 +1372,38 @@ function AnalysisHome({
   return (
     <div className="analysis-home">
       <AnalysisSection title="Import Data">
-        <ActionTile icon="map" label="OpenStreetMap" onClick={() => onNavigate("osm")} />
-        <ActionTile icon="pin" label="Google Maps" onClick={() => onNavigate("google_streetview")} />
-        <ActionTile icon="leaf" label="Mapillary" onClick={() => onNavigate("mapillary")} />
-        <ActionTile icon="pin" label="Karta View" onClick={() => onNavigate("kartaview")} />
-        <ActionTile icon="map" label="Global Streetscapes" onClick={() => onNavigate("global_streetscape")} />
+        <ActionTile icon="osm" label="OpenStreetMap" onClick={() => onNavigate("osm")} />
+        <ActionTile icon="pegman" label="Google Maps" onClick={() => onNavigate("google_streetview")} />
+        <ActionTile icon="camera" label="Mapillary" onClick={() => onNavigate("mapillary")} />
+        <ActionTile icon="car" label="Karta View" onClick={() => onNavigate("kartaview")} />
+        <ActionTile icon="globe" label="Global Streetscapes" onClick={() => onNavigate("global_streetscape")} />
         <ActionTile icon="folder" label="Photo Folder" onClick={() => onNavigate("photo_folder")} />
       </AnalysisSection>
       <AnalysisSection title="Generate">
-        <ActionTile icon="road" label="Point Along Line" onClick={() => onNavigate("generate_points")} />
-        <ActionTile icon="spark" label="Heatmap" onClick={() => onNavigate("heatmap")} />
-        <ActionTile icon="radius" label="Isochrone" onClick={() => onNavigate("catchment_area")} />
+        <ActionTile icon="points" label="Point Along Line" onClick={() => onNavigate("generate_points")} />
+        <ActionTile icon="heat" label="Heatmap" onClick={() => onNavigate("heatmap")} />
+        <ActionTile icon="cluster" label="Cluster Analysis" onClick={() => onNavigate("cluster")} />
       </AnalysisSection>
-      <AnalysisSection title="Segmentation" action={() => onNavigate("segmentation")}>
-        <ActionTile icon="leaf" label="Green View Index" onClick={() => openSegmentation("gvi")} />
+      <AnalysisSection title="Segmentation" action={() => openSegmentation("gvi", "svi", "bvi", "rvi")}>
+        <ActionTile icon="tree" label="Green View Index" onClick={() => openSegmentation("gvi")} />
         <ActionTile icon="building" label="Building View Index" onClick={() => openSegmentation("bvi")} />
-        <ActionTile icon="sky" label="Sky View Index" onClick={() => openSegmentation("svi")} />
+        <ActionTile icon="sun" label="Sky View Factor" onClick={() => openSegmentation("svi")} />
         <ActionTile icon="road" label="Road View Index" onClick={() => openSegmentation("rvi")} />
+      </AnalysisSection>
+      <AnalysisSection title="Composite Index" action={() => openSegmentation("enclosure", "walkability", "entropy")}>
+        <ActionTile icon="enclosure" label="Enclosure" onClick={() => openSegmentation("enclosure")} />
+        <ActionTile icon="walk" label="Visual Walkability" onClick={() => openSegmentation("walkability")} />
+        <ActionTile icon="entropy" label="Visual Entropy" onClick={() => openSegmentation("entropy")} />
       </AnalysisSection>
       <AnalysisSection title="Perception" action={() => onNavigate("perception")}>
         <ActionTile icon="shield" label="Safety" onClick={() => openPerception("safety")} />
         <ActionTile icon="coin" label="Wealthy" onClick={() => openPerception("wealthy")} />
         <ActionTile icon="smile" label="Lively" onClick={() => openPerception("lively")} />
-        <ActionTile icon="spark" label="Beautiful" onClick={() => openPerception("beautiful")} />
+        <ActionTile icon="flower" label="Beautiful" onClick={() => openPerception("beautiful")} />
         <ActionTile icon="meh" label="Boring" onClick={() => openPerception("boring")} />
         <ActionTile icon="sad" label="Depressing" onClick={() => openPerception("depressing")} />
       </AnalysisSection>
-      <AnalysisSection title="Figure Ground">
-        <ActionTile icon="panel" label="Solid Void" onClick={() => onNavigate("figure_ground")} />
-      </AnalysisSection>
+      {/* Figure Ground is hidden for now; its panel and code stay for a later return. */}
     </div>
   );
 }
@@ -1672,8 +1786,8 @@ function AnalysisRunPanel({
   setSelectedLayerId,
   segmentationMetrics,
   setSegmentationMetrics,
-  perceptionMetric,
-  setPerceptionMetric,
+  perceptionMetrics,
+  setPerceptionMetrics,
   onRun,
   onBack
 }: {
@@ -1684,8 +1798,8 @@ function AnalysisRunPanel({
   setSelectedLayerId: (layerId: string) => void;
   segmentationMetrics?: SegmentationMetric[];
   setSegmentationMetrics?: (metrics: SegmentationMetric[]) => void;
-  perceptionMetric?: PerceptionMetric;
-  setPerceptionMetric?: (metric: PerceptionMetric) => void;
+  perceptionMetrics?: PerceptionMetric[];
+  setPerceptionMetrics?: (metrics: PerceptionMetric[]) => void;
   onRun: () => void;
   onBack: () => void;
 }) {
@@ -1697,25 +1811,23 @@ function AnalysisRunPanel({
         {segmentationMetrics && setSegmentationMetrics ? (
           <SegmentationMetricPicker value={segmentationMetrics} onChange={setSegmentationMetrics} />
         ) : null}
-        {perceptionMetric && setPerceptionMetric ? (
-          <label className="field">
-            <span>Show on map</span>
-            <select value={perceptionMetric} onChange={(event) => setPerceptionMetric(event.target.value as PerceptionMetric)}>
-              {perceptionOptions.map((option) => (
-                <option key={option.value} value={option.value}>{option.label}</option>
-              ))}
-            </select>
-          </label>
+        {perceptionMetrics && setPerceptionMetrics ? (
+          <MetricPicker
+            legend="Perceptions to keep"
+            options={PERCEPTION_ROWS.map(({ key, label, color }) => ({ metric: key, label, color }))}
+            value={perceptionMetrics}
+            onChange={setPerceptionMetrics}
+            allCaption="All six perceptions, each scored 1 (low) to 9 (high)."
+          />
         ) : null}
         <button className="button" type="button" disabled={!layers.length} onClick={onRun}>Run</button>
-        {perceptionMetric ? <p className="panel-page__caption">All six dimensions are scored in one run (1 = low, 9 = high).</p> : null}
         {!layers.length ? <p className="panel-page__caption">Prepare a temporary street-view imagery layer first.</p> : null}
       </div>
     </div>
   );
 }
 
-const SEGMENTATION_METRICS: SegmentationMetric[] = ["gvi", "svi", "bvi", "rvi"];
+const SEGMENTATION_METRICS: SegmentationMetric[] = ["gvi", "svi", "bvi", "rvi", "enclosure", "walkability", "entropy"];
 const PERCEPTION_ROWS: Array<{ key: PerceptionMetric; label: string; color: string }> = [
   { key: "safety", label: "Safety", color: "#5b6bb0" },
   { key: "lively", label: "Lively", color: "#c27b2c" },
@@ -1724,44 +1836,84 @@ const PERCEPTION_ROWS: Array<{ key: PerceptionMetric; label: string; color: stri
   { key: "boring", label: "Boring", color: "#7d7f84" },
   { key: "depressing", label: "Depressing", color: "#4a4d55" }
 ];
-const SEGMENTATION_CHIPS: Array<{ metric: SegmentationMetric; label: string; color: string }> = [
-  { metric: "gvi", label: "Green", color: "#4c8c55" },
-  { metric: "svi", label: "Sky", color: "#3f7fae" },
-  { metric: "bvi", label: "Building", color: "#a0715a" },
-  { metric: "rvi", label: "Road", color: "#62656c" }
+const SEGMENTATION_CHIP_BASE: Array<{ metric: SegmentationMetric; label: string; color: string }> = [
+  { metric: "gvi", label: "GVI", color: "#4c8c55" },
+  { metric: "svi", label: "SVF", color: "#3f7fae" },
+  { metric: "bvi", label: "BVI", color: "#a0715a" },
+  { metric: "rvi", label: "RVI", color: "#62656c" },
+  { metric: "enclosure", label: "Enclosure", color: "#7a5a8c" },
+  { metric: "walkability", label: "Walkability", color: "#b0703a" },
+  { metric: "entropy", label: "Entropy", color: "#4a8f95" }
 ];
+const SEGMENTATION_CHIPS = SEGMENTATION_CHIP_BASE.map((chip) => ({
+  ...chip,
+  group: INDICATORS.find((item) => item.key === chip.metric)?.group,
+  icon: INDICATOR_ICONS[chip.metric]
+}));
 
 function SegmentationMetricPicker({ value, onChange }: { value: SegmentationMetric[]; onChange: (metrics: SegmentationMetric[]) => void }) {
-  const all = value.length === SEGMENTATION_METRICS.length;
-  const toggle = (metric: SegmentationMetric) => {
+  return (
+    <MetricPicker
+      legend="Indexes to keep"
+      // Segmentation and Composite open as separate panels: show only the chips of the opened group.
+      options={SEGMENTATION_CHIPS.filter((chip) => chip.group === SEGMENTATION_CHIPS.find((item) => item.metric === value[0])?.group)}
+      value={value}
+      onChange={onChange}
+      allCaption="All indexes in this group plus the 18 semantic class shares, averaged over the four headings of each point."
+    />
+  );
+}
+
+function MetricPicker<T extends string>({
+  legend,
+  options,
+  value,
+  onChange,
+  allCaption = "",
+  note
+}: {
+  legend: string;
+  options: Array<{ metric: T; label: string; color: string; group?: string; icon?: string }>;
+  value: T[];
+  onChange: (metrics: T[]) => void;
+  allCaption?: string;
+  /** Replaces the default caption. */
+  note?: string;
+}) {
+  const order = options.map((option) => option.metric);
+  const all = value.length === order.length;
+  const toggle = (metric: T) => {
     const next = value.includes(metric) ? value.filter((item) => item !== metric) : [...value, metric];
-    // Keep at least one index, in a fixed order.
-    if (next.length) onChange(SEGMENTATION_METRICS.filter((item) => next.includes(item)));
+    // Keep at least one, in a fixed order.
+    if (next.length) onChange(order.filter((item) => next.includes(item)));
   };
   return (
     <fieldset className="choice-field">
-      <legend>Indexes to keep</legend>
+      <legend>{legend}</legend>
       <div className="chip-group">
-        <button className="chip" type="button" aria-pressed={all} onClick={() => onChange([...SEGMENTATION_METRICS])}>
+        <button className="chip" type="button" aria-pressed={all} onClick={() => onChange([...order])}>
           All
         </button>
-        {SEGMENTATION_CHIPS.map(({ metric, label, color }) => (
-          <button
-            key={metric}
-            className="chip"
-            type="button"
-            aria-pressed={!all && value.includes(metric)}
-            style={{ "--chip-color": color } as CSSProperties}
-            onClick={() => (all ? onChange([metric]) : toggle(metric))}
-          >
-            {label}
-          </button>
+        {options.map(({ metric, label, color, group, icon }, index) => (
+          <Fragment key={metric}>
+            {group && group !== options[index - 1]?.group ? <span className="chip-group__label">{group}</span> : null}
+            <button
+              className="chip"
+              type="button"
+              aria-pressed={!all && value.includes(metric)}
+              style={{ "--chip-color": color } as CSSProperties}
+              onClick={() => (all ? onChange([metric]) : toggle(metric))}
+            >
+              {icon ? <svg className="chip__icon" viewBox="0 0 24 24" aria-hidden="true"><path d={icon} /></svg> : null}
+              {label}
+            </button>
+          </Fragment>
         ))}
       </div>
       <p className="panel-page__caption">
-        {all
-          ? "Green, sky, building and road view indexes, plus everything else."
-          : `Keeps ${value.map((metric) => metric.toUpperCase()).join(", ")} only. The model reads each image once either way, so picking fewer is not faster; it keeps the result and export focused.`}
+        {note ?? (all
+          ? allCaption
+          : `Keeps ${options.filter((option) => value.includes(option.metric)).map((option) => option.label).join(", ")} only. The model reads each image once either way, so picking fewer is not faster; it keeps the result and export focused.`)}
       </p>
     </fieldset>
   );
@@ -1792,60 +1944,74 @@ function FigureGroundPanel({
   );
 }
 
-function CatchmentPanel({
+function ClusterPanel({
   layers,
   selectedLayerId,
   setSelectedLayerId,
-  walkingMinutes,
-  setWalkingMinutes,
-  walkingSpeedKmh,
-  setWalkingSpeedKmh,
+  k,
+  setK,
+  features,
+  setFeatures,
+  result,
   onRun,
   onBack
 }: {
   layers: UrbanSenseLayer[];
   selectedLayerId: string;
   setSelectedLayerId: (layerId: string) => void;
-  walkingMinutes: number;
-  setWalkingMinutes: (minutes: number) => void;
-  walkingSpeedKmh: number;
-  setWalkingSpeedKmh: (speedKmh: number) => void;
+  k: number;
+  setK: (k: number) => void;
+  features: IndicatorKey[];
+  setFeatures: (features: IndicatorKey[]) => void;
+  result?: UrbanSenseLayer;
   onRun: () => void;
   onBack: () => void;
 }) {
   return (
     <div className="analysis-detail">
-      <DetailHeader title="Isochrone" onBack={onBack} />
+      <DetailHeader title="Cluster Analysis" onBack={onBack} />
       <div className="analysis-detail__body">
-        <LayerSelect label="Network Layers" layers={layers} selectedLayerId={selectedLayerId} setSelectedLayerId={setSelectedLayerId} />
-        <label className="field field--inline">
-          <span>Walking</span>
-          <input
-            inputMode="numeric"
-            type="number"
-            min={1}
-            max={60}
-            value={walkingMinutes}
-            onChange={(event) => setWalkingMinutes(Math.max(1, Number(event.target.value) || 1))}
-          />
-          <em>minutes</em>
+        <LayerSelect label="Segmentation Result" layers={layers} selectedLayerId={selectedLayerId} setSelectedLayerId={setSelectedLayerId} />
+        <label className="field">
+          <span>Clusters (K-Means): {k}</span>
+          <input type="range" min={3} max={8} step={1} value={k} onChange={(event) => setK(Number(event.target.value))} />
         </label>
-        <label className="field field--inline">
-          <span>Speed</span>
-          <input
-            inputMode="decimal"
-            type="number"
-            min={0.5}
-            max={12}
-            step={0.1}
-            value={walkingSpeedKmh}
-            onChange={(event) => setWalkingSpeedKmh(Math.max(0.5, Number(event.target.value) || 4))}
-          />
-          <em>km/h</em>
-        </label>
-        <button className="button" type="button" disabled={!layers.length} onClick={onRun}>Run</button>
-        <p className="panel-page__caption">Uses the current radius center, then follows the selected street or line network. Default walking speed is 4 km/h.</p>
-        {!layers.length ? <p className="panel-page__caption">Download OSM streets or upload a line GeoJSON first.</p> : null}
+        <MetricPicker
+          legend="Indicators (z-scored)"
+          options={SEGMENTATION_CHIPS}
+          value={features}
+          onChange={setFeatures}
+          note="Each indicator is z-scored before clustering, so ratios and percentages weigh equally. Enclosure includes vegetation and overlaps GVI."
+        />
+        <button className="button" type="button" disabled={!layers.length || features.length < 2} onClick={onRun}>Run</button>
+        {!layers.length ? <p className="panel-page__caption">Run segmentation first.</p> : null}
+        {result?.clusterProfiles ? (
+          <table className="cluster-profile">
+            <thead>
+              <tr>
+                <th>Cluster</th>
+                <th>n</th>
+                {Object.keys(result.clusterProfiles[0]?.means ?? {}).map((key) => (
+                  <th key={key}>{INDICATORS.find((item) => item.key === key)?.short ?? key}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {result.clusterProfiles.map((profile, index) => (
+                <tr key={index}>
+                  <th scope="row" title={profile.label}>
+                    <span className="cluster-profile__swatch" style={{ background: CLUSTER_COLORS[index % CLUSTER_COLORS.length] }} />
+                    {index + 1} · {profile.label}
+                  </th>
+                  <td>{profile.size}</td>
+                  {Object.entries(profile.means).map(([key, value]) => (
+                    <td key={key}>{formatIndicator(key, value)}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : null}
       </div>
     </div>
   );
@@ -1894,6 +2060,34 @@ function Icon({ name }: { name: IconName }) {
 
 function iconPath(name: IconName) {
   switch (name) {
+    case "osm":
+      return <><circle cx="5" cy="6" r="2" /><circle cx="19" cy="8" r="2" /><circle cx="9" cy="18" r="2" /><path d="M7 6.5 17 8M6 8l2.5 8M17.5 9.5 10.5 17" /></>;
+    case "pegman":
+      return <><circle cx="12" cy="4.5" r="2" /><path d="M9 21v-6H7.5V10a2 2 0 0 1 2-2h5a2 2 0 0 1 2 2v5H15v6Z" /></>;
+    case "camera":
+      return <><path d="M3 8.5A1.5 1.5 0 0 1 4.5 7H8l1.5-2h5L16 7h3.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5Z" /><circle cx="12" cy="12.5" r="3.5" /></>;
+    case "car":
+      return <><path d="M5 16V12l2-5h10l2 5v4Z" /><path d="M5 12h14" /><circle cx="8" cy="18" r="1.5" /><circle cx="16" cy="18" r="1.5" /></>;
+    case "globe":
+      return <><circle cx="12" cy="12" r="9" /><path d="M3 12h18" /><path d="M12 3c2.5 2.5 3.8 5.5 3.8 9s-1.3 6.5-3.8 9c-2.5-2.5-3.8-5.5-3.8-9S9.5 5.5 12 3Z" /></>;
+    case "points":
+      return <><path d="M3 19C8 19 9 5 21 5" strokeDasharray="2 3" /><circle cx="4" cy="19" r="1.6" /><circle cx="11" cy="11" r="1.6" /><circle cx="20" cy="5" r="1.6" /></>;
+    case "heat":
+      return <><path d="M12 3c1 4 6 6 6 11a6 6 0 0 1-12 0c0-2.5 1.5-4 3-5 0 2 1 3 2 3-1-3 0-6 1-9Z" /></>;
+    case "cluster":
+      return <><circle cx="6" cy="7" r="2" /><circle cx="9" cy="10" r="1.5" /><circle cx="17" cy="6" r="2" /><circle cx="15" cy="17" r="2" /><circle cx="18.5" cy="15" r="1.5" /><circle cx="6" cy="17" r="1.5" /></>;
+    case "tree":
+      return <><path d="M12 21v-5" /><path d="M12 3a5 5 0 0 0-5 5 4 4 0 0 0 1 7h8a4 4 0 0 0 1-7 5 5 0 0 0-5-5Z" /></>;
+    case "sun":
+      return <><path d="M3 18h18" /><path d="M7 18a5 5 0 0 1 10 0" /><path d="M12 6v3M5.6 9.6l2 2M18.4 9.6l-2 2" /></>;
+    case "enclosure":
+      return <><path d="M3 21V4h4v17M17 21V4h4v17" /><path d="M10 21l1-8h2l1 8" /></>;
+    case "walk":
+      return <><circle cx="13" cy="4" r="1.6" /><path d="M10 21l2-6 2 2v4" /><path d="M8 11l3-3 3 3 3 1" /><path d="M11 8l1 7" /></>;
+    case "entropy":
+      return <><rect x="3" y="3" width="7" height="7" rx="1" /><circle cx="17.5" cy="6.5" r="3.5" /><path d="M6.5 14 10 21H3Z" /><path d="M14 14h7v7h-7Z" /></>;
+    case "flower":
+      return <><circle cx="12" cy="9" r="2" /><path d="M12 7a2.5 2.5 0 1 1 2 2 2.5 2.5 0 1 1-2 2 2.5 2.5 0 1 1-2-2 2.5 2.5 0 1 1 2-2Z" /><path d="M12 13v8M12 17c-2-2-4-2-5-1" /></>;
     case "radius":
       return <><circle cx="11" cy="11" r="7" /><circle cx="11" cy="11" r="2" /><path d="m17 17 4 4" /></>;
     case "layers":
@@ -1904,6 +2098,14 @@ function iconPath(name: IconName) {
       return <><path d="M12 3v12" /><path d="m7 10 5 5 5-5" /><path d="M5 21h14" /></>;
     case "panel":
       return <><rect x="4" y="4" width="16" height="16" rx="3.2" /><path d="M10 4v16" /></>;
+    case "panelHideLeft":
+      return <><rect x="4" y="4" width="16" height="16" rx="3.2" /><path d="M10 4v16" /><path d="M16 9l-3 3 3 3" /></>;
+    case "panelShowLeft":
+      return <><rect x="4" y="4" width="16" height="16" rx="3.2" /><path d="M10 4v16" /><path d="M14 9l3 3-3 3" /></>;
+    case "panelHideRight":
+      return <><rect x="4" y="4" width="16" height="16" rx="3.2" /><path d="M14 4v16" /><path d="M8 9l3 3-3 3" /></>;
+    case "panelShowRight":
+      return <><rect x="4" y="4" width="16" height="16" rx="3.2" /><path d="M14 4v16" /><path d="M10 9l-3 3 3 3" /></>;
     case "folder":
       return <path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5Z" />;
     case "plus":
@@ -1992,10 +2194,6 @@ function isBuildingLayer(layer: UrbanSenseLayer): boolean {
       (feature.properties?.building !== undefined || feature.properties?.query === "building")
     )
   );
-}
-
-function isIsochroneLayer(layer: UrbanSenseLayer): boolean {
-  return toFeatureCollection(layer.geojson).features.some((feature) => feature.properties?.analysis === "isochrone_network");
 }
 
 function toFeatureCollection(geojson: UrbanSenseLayer["geojson"]): FeatureCollection {
@@ -2148,213 +2346,6 @@ function safeFileName(name: string): string {
   return name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "urbansense_layer";
 }
 
-function generateNetworkIsochrone(
-  collection: FeatureCollection,
-  center: LngLat,
-  maxDistanceKm: number,
-  minutes: number,
-  speedKmh: number
-): FeatureCollection {
-  const graph = buildLineGraph(collection);
-  if (!graph.nodes.size || maxDistanceKm <= 0) {
-    return networkIsochroneFallback(center, maxDistanceKm, minutes, speedKmh);
-  }
-  const startKey = nearestNodeKey(graph.nodes, [center.lng, center.lat]);
-  if (!startKey) {
-    return networkIsochroneFallback(center, maxDistanceKm, minutes, speedKmh);
-  }
-  const distances = dijkstraWithin(graph, startKey, maxDistanceKm);
-  const reachableLines: Feature<Geometry>[] = [];
-
-  for (const segment of graph.segments) {
-    const startDistance = distances.get(segment.startKey);
-    const endDistance = distances.get(segment.endKey);
-    if (startDistance === undefined && endDistance === undefined) {
-      continue;
-    }
-    let coordinates: number[][] | null = null;
-    if ((startDistance ?? Infinity) <= maxDistanceKm && (endDistance ?? Infinity) <= maxDistanceKm) {
-      coordinates = [segment.start, segment.end];
-    } else if (startDistance !== undefined && startDistance <= maxDistanceKm) {
-      const remaining = maxDistanceKm - startDistance;
-      coordinates = [segment.start, interpolateSegment(segment.start, segment.end, remaining / segment.distanceKm)];
-    } else if (endDistance !== undefined && endDistance <= maxDistanceKm) {
-      const remaining = maxDistanceKm - endDistance;
-      coordinates = [interpolateSegment(segment.end, segment.start, remaining / segment.distanceKm), segment.end];
-    }
-    if (!coordinates) {
-      continue;
-    }
-    reachableLines.push({
-      type: "Feature",
-      geometry: { type: "LineString", coordinates },
-      properties: {
-        analysis: "isochrone_network",
-        status: "RESULT",
-        walking_minutes: minutes,
-        walking_speed_kmh: speedKmh,
-        distance_km: Number(maxDistanceKm.toFixed(3))
-      }
-    });
-  }
-
-  return { type: "FeatureCollection", features: mergeReachableLines(reachableLines, minutes, speedKmh, maxDistanceKm) };
-}
-
-type NetworkSegment = {
-  startKey: string;
-  endKey: string;
-  start: number[];
-  end: number[];
-  distanceKm: number;
-};
-
-type LineGraph = {
-  nodes: Map<string, number[]>;
-  adjacency: Map<string, Array<{ key: string; distanceKm: number }>>;
-  segments: NetworkSegment[];
-};
-
-function buildLineGraph(collection: FeatureCollection): LineGraph {
-  const nodes = new Map<string, number[]>();
-  const adjacency = new Map<string, Array<{ key: string; distanceKm: number }>>();
-  const segments: NetworkSegment[] = [];
-  for (const feature of collection.features) {
-    const geometry = feature.geometry;
-    const lines = geometry?.type === "LineString"
-      ? [geometry.coordinates]
-      : geometry?.type === "MultiLineString"
-        ? geometry.coordinates
-        : [];
-    for (const line of lines) {
-      for (let index = 1; index < line.length; index += 1) {
-        const start = line[index - 1];
-        const end = line[index];
-        const distanceKm = haversineKm(start, end);
-        if (!distanceKm) {
-          continue;
-        }
-        const startKey = coordinateKey(start);
-        const endKey = coordinateKey(end);
-        nodes.set(startKey, start);
-        nodes.set(endKey, end);
-        addEdge(adjacency, startKey, endKey, distanceKm);
-        addEdge(adjacency, endKey, startKey, distanceKm);
-        segments.push({ startKey, endKey, start, end, distanceKm });
-      }
-    }
-  }
-  return { nodes, adjacency, segments };
-}
-
-function addEdge(adjacency: LineGraph["adjacency"], from: string, to: string, distanceKm: number) {
-  const edges = adjacency.get(from) ?? [];
-  edges.push({ key: to, distanceKm });
-  adjacency.set(from, edges);
-}
-
-function dijkstraWithin(graph: LineGraph, startKey: string, maxDistanceKm: number): Map<string, number> {
-  const distances = new Map<string, number>([[startKey, 0]]);
-  const queue: Array<{ key: string; distanceKm: number }> = [{ key: startKey, distanceKm: 0 }];
-  while (queue.length) {
-    queue.sort((a, b) => a.distanceKm - b.distanceKm);
-    const current = queue.shift();
-    if (!current || current.distanceKm > (distances.get(current.key) ?? Infinity)) {
-      continue;
-    }
-    for (const edge of graph.adjacency.get(current.key) ?? []) {
-      const nextDistance = current.distanceKm + edge.distanceKm;
-      if (nextDistance > maxDistanceKm || nextDistance >= (distances.get(edge.key) ?? Infinity)) {
-        continue;
-      }
-      distances.set(edge.key, nextDistance);
-      queue.push({ key: edge.key, distanceKm: nextDistance });
-    }
-  }
-  return distances;
-}
-
-function nearestNodeKey(nodes: Map<string, number[]>, coordinate: number[]): string | null {
-  let bestKey: string | null = null;
-  let bestDistance = Infinity;
-  for (const [key, node] of nodes) {
-    const distanceKm = haversineKm(coordinate, node);
-    if (distanceKm < bestDistance) {
-      bestDistance = distanceKm;
-      bestKey = key;
-    }
-  }
-  return bestKey;
-}
-
-function networkIsochroneFallback(center: LngLat, distanceKm: number, minutes: number, speedKmh: number): FeatureCollection {
-  return {
-    type: "FeatureCollection",
-    features: [
-      {
-        type: "Feature",
-        geometry: { type: "Point", coordinates: [center.lng, center.lat] },
-        properties: {
-          analysis: "isochrone_network",
-          method: "empty_network",
-          status: "RESULT",
-          walking_minutes: minutes,
-          walking_speed_kmh: speedKmh,
-          distance_km: Number(distanceKm.toFixed(3))
-        }
-      }
-    ]
-  };
-}
-
-function coordinateKey(coordinate: number[]): string {
-  return `${coordinate[0].toFixed(6)},${coordinate[1].toFixed(6)}`;
-}
-
-function interpolateSegment(start: number[], end: number[], ratio: number): number[] {
-  const bounded = Math.max(0, Math.min(1, ratio));
-  return [
-    start[0] + (end[0] - start[0]) * bounded,
-    start[1] + (end[1] - start[1]) * bounded
-  ];
-}
-
-function waitForPaint(): Promise<void> {
-  return new Promise((resolve) => {
-    window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()));
-  });
-}
-
-function mergeReachableLines(
-  reachableLines: Feature<Geometry>[],
-  minutes: number,
-  speedKmh: number,
-  distanceKm: number
-): Feature<Geometry>[] {
-  const coordinates = reachableLines
-    .map((feature) => feature.geometry)
-    .filter((geometry): geometry is { type: "LineString"; coordinates: number[][] } => geometry?.type === "LineString")
-    .map((geometry) => geometry.coordinates);
-  if (!coordinates.length) {
-    return [];
-  }
-  return [
-    {
-      type: "Feature",
-      geometry: { type: "MultiLineString", coordinates },
-      properties: {
-        analysis: "isochrone_network",
-        method: "network_lines",
-        status: "RESULT",
-        walking_minutes: minutes,
-        walking_speed_kmh: speedKmh,
-        distance_km: Number(distanceKm.toFixed(3)),
-        reachable_segments: coordinates.length
-      }
-    }
-  ];
-}
-
 function generatePointsAlongLines(collection: FeatureCollection, spacingMeters: number): FeatureCollection {
   const spacingKm = spacingMeters / 1000;
   const features: FeatureCollection["features"] = [];
@@ -2454,56 +2445,6 @@ function formatRatio(value?: number): string {
   return typeof value === "number" ? `${Math.round(value * 100)}%` : "-";
 }
 
-function normalizeSegmentationSummary(summary: SegmentationSummary): SegmentationSummary {
-  const values = {
-    mean_gvi: summary.mean_gvi ?? 0,
-    mean_bvi: summary.mean_bvi ?? 0,
-    mean_svi: summary.mean_svi ?? 0,
-    mean_rvi: summary.mean_rvi ?? 0,
-    mean_other: summary.mean_other ?? 0
-  };
-  const total = Object.values(values).reduce((sum, value) => sum + Math.max(value, 0), 0);
-  const denominator = total > 0 ? total : 1;
-  return {
-    ...summary,
-    mean_gvi: roundRatio(values.mean_gvi / denominator),
-    mean_bvi: roundRatio(values.mean_bvi / denominator),
-    mean_svi: roundRatio(values.mean_svi / denominator),
-    mean_rvi: roundRatio(values.mean_rvi / denominator),
-    mean_other: roundRatio(values.mean_other / denominator),
-    mean_total: 1
-  };
-}
-
-function roundRatio(value: number): number {
-  return Math.round(value * 10000) / 10000;
-}
-
-function extractSegmentationSamples(collection: FeatureCollection): SegmentationSample[] {
-  return collection.features
-    .map((feature) => {
-      const properties = feature.properties ?? {};
-      const sample = {
-        gvi: numberProperty(properties.gvi),
-        bvi: numberProperty(properties.bvi),
-        svi: numberProperty(properties.svi),
-        rvi: numberProperty(properties.rvi),
-        other: numberProperty(properties.other)
-      };
-      const total = sample.gvi + sample.bvi + sample.svi + sample.rvi + sample.other;
-      return total > 0
-        ? {
-            gvi: sample.gvi / total,
-            bvi: sample.bvi / total,
-            svi: sample.svi / total,
-            rvi: sample.rvi / total,
-            other: sample.other / total
-          }
-        : null;
-    })
-    .filter((sample): sample is SegmentationSample => Boolean(sample));
-}
-
 function extractPerceptionSamples(collection: FeatureCollection): PerceptionSample[] {
   return collection.features.map((feature) => {
     const properties = feature.properties ?? {};
@@ -2532,16 +2473,6 @@ function normalizePerceptionScore(value?: number): number {
     return 0;
   }
   return Math.max(0, Math.min(1, (value - 1) / 8));
-}
-
-function segmentationReportMetrics(summary: SegmentationSummary): ReportMetric[] {
-  return [
-    { key: "gvi", label: "Green", value: summary.mean_gvi, colors: ["#4c8c55", "#a9cdae"] },
-    { key: "svi", label: "Sky", value: summary.mean_svi, colors: ["#6ea6cf", "#bcd7ea"] },
-    { key: "bvi", label: "Building", value: summary.mean_bvi, colors: ["#a0715a", "#d6bcae"] },
-    { key: "rvi", label: "Road", value: summary.mean_rvi, colors: ["#7c7f86", "#c3c5c9"] },
-    { key: "other", label: "Other", value: summary.mean_other, colors: ["#b4b4ad", "#e2e2dd"] }
-  ];
 }
 
 function perceptionReportMetrics(summary: PerceptionSummary): ReportMetric[] {
@@ -2574,10 +2505,11 @@ function densityPolyline(values: number[]): string {
 
 // Biljecki et al. (2023): fisheye to the zenith gives View Factors, single views give limited indexes.
 function segmentationLabel(metric: SegmentationMetric, metricType?: string): string {
-  const subject = { gvi: "Green", bvi: "Building", svi: "Sky", rvi: "Road" }[metric];
+  const subject = ({ gvi: "Green", bvi: "Building", svi: "Sky", rvi: "Road" } as Record<string, string>)[metric];
+  if (!subject) return INDICATORS.find((item) => item.key === metric)?.label ?? metric;
   if (metricType === "view_factor") return `${subject} View Factor`;
   if (metricType === "limited_index") return `Limited ${subject} View Index`;
-  return `${subject} View Index`;
+  return INDICATORS.find((item) => item.key === metric)?.label ?? metric;
 }
 
 function providerLabel(provider: ProviderId): string {
