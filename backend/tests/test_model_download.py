@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app import model_store
 from app.core.config import get_settings
 
-MODEL_ID = "perception-lively-coreml"
+MODEL_ID = model_store.PERCEPTION_MODEL_IDS["lively"]
 
 
 def build_store(tmp_path: Path) -> model_store.ModelStore:

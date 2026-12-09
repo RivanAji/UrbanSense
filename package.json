@@ -16,7 +16,7 @@
     "desktop": "npm run build:desktop-web && electron .",
     "desktop:dist": "npm run build:desktop-web && electron-builder --publish never",
     "desktop:tauri": "npm run build:desktop-web && tauri dev",
-    "installer:mac": "npm run build:desktop-web && tauri build --bundles dmg && mkdir -p Installer && cp src-tauri/target/release/bundle/dmg/*.dmg Installer/"
+    "installer:mac": "npm run build:desktop-web && tauri build --bundles app && mkdir -p Installer && hdiutil create -volname UrbanSense -srcfolder src-tauri/target/release/bundle/macos/UrbanSense.app -ov -format UDZO Installer/UrbanSense_0.1.0_aarch64.dmg"
   },
   "devDependencies": {
     "@eslint/js": "^9.33.0",
